@@ -142,9 +142,7 @@ async def cmd_scan(message: types.Message):
             break
         params["offset"] = next_offset
 
-    await wait_msg.edit_text(f"✅ Сканирование завершено. Найдено новых тендеров: {found}.")
-
-@dp.message(F.document)
+    await wait_msg.edit_text(f"✅ Сканирование завершено. Найдено новых тендеров: {found}.")@dp.message(F.document)
 async def analyze_uploaded_doc(message: types.Message):
     if message.from_user.id not in ALLOWED_USERS:
         await message.answer("🔒 У вас нет доступа. Перейдите по пригласительной ссылке.")
@@ -257,3 +255,56 @@ async def monitor_prozorro():
             while True:
                 resp = await asyncio.to_thread(requests.get, url, params=params, timeout=20)
                 if resp.status_code != 200:
+                    break
+                payload = resp.json()
+                tenders_list = payload.get("data") or list()
+
+                for t in tenders_list:
+                    tid = t.get("id")
+                    if tid in SEEN_TENDERS:
+                        continue
+                    SEEN_TENDERS.add(tid)
+
+                    if is_tender_relevant(t):
+                        card = format_tender_card(t)
+                        for uid in list(ALLOWED_USERS):
+                            try:
+                                await bot.send_message(uid, card)
+                            except Exception as send_err:
+                                print(f"Ошибка отправки {uid}: {send_err}")
+
+                next_offset = payload.get("next_page", {}).get("offset")
+                if forward_offset and next_offset:
+                    forward_offset = next_offset
+                    params["offset"] = forward_offset
+
+                if len(tenders_list) < 100:
+                    if not forward_offset and next_offset:
+                        forward_offset = next_offset
+                    break
+        except Exception as e:
+            print(f"Ошибка мониторинга: {e}")
+
+        await asyncio.sleep(300)
+
+async def handle_ping(request):
+    return web.Response(text="ProzorroBot is alive!")
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get("/", handle_ping)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.getenv("PORT", "10000"))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+
+async def main():
+    await start_web_server()
+    asyncio.create_task(monitor_prozorro())
+    print("Бот успешно запущен и мониторит Prozorro!")
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
+
