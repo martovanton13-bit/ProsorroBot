@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import zipfile
 import requests
 import pypdf
 import docx
@@ -9,11 +10,16 @@ from groq import AsyncGroq
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 groq_client = AsyncGroq(api_key=GROQ_API_KEY)
 
-PRIMARY_MODEL = "compound-beta"
-FALLBACK_MODEL = "llama-3.3-70b-versatile"
+# Актуальный список моделей Groq с автоматическим перебором
+GROQ_MODELS = [
+    "groq/compound",
+    "openai/gpt-oss-120b",
+    "qwen/qwen3-32b",
+    "llama-3.1-8b-instant",
+]
 
 SCHEME = "https://"
-API_HOST = "public.api.openprocurement.org"
+API_HOST = "public-api.prozorro.gov.ua"
 
 SYSTEM_PROMPT = """
 Ти — провідний тендерний експерт, юрист із публічних закупівель України та комерційний аналітик.
@@ -46,7 +52,20 @@ def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
             return "\n".join([page.extract_text() or "" for page in reader.pages[:20]])
         elif fname.endswith(".docx"):
             doc = docx.Document(data)
-            return "\n".join([p.text for p in doc.paragraphs])
+            parts = [p.text for p in doc.paragraphs if p.text.strip()]
+            for table in doc.tables:
+                for row in table.rows:
+                    parts.append(" | ".join([c.text.strip() for c in row.cells if c.text.strip()]))
+            return "\n".join(parts)
+        elif fname.endswith(".zip"):
+            extracted_all = []
+            with zipfile.ZipFile(data) as zf:
+                for zname in zf.namelist():
+                    if zname.lower().endswith((".pdf", ".docx")) and not zname.startswith("__MACOSX"):
+                        inner_text = extract_text_from_bytes(zf.read(zname), zname)
+                        if inner_text.strip():
+                            extracted_all.append(f"\n=== ФАЙЛ ИЗ АРХИВА: {zname} ===\n{inner_text[:6000]}")
+            return "\n".join(extracted_all)
     except Exception as e:
         return f"[Ошибка чтения файла {filename}: {e}]"
     return ""
@@ -67,59 +86,56 @@ def extract_text_from_url(url: str, title: str = "") -> str:
 
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
+    debug_log = []
 
-    # 1. Прямой запрос к поисковому API портала Prozorro (находит тендер любой давности за 0.5 сек)
+    base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
+    params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
+    checked = 0
+    try:
+        for _ in range(100):
+            resp = requests.get(base_url, params=params, timeout=12)
+            if resp.status_code != 200:
+                debug_log.append(f"API HTTP {resp.status_code}")
+                break
+            payload = resp.json()
+            items = payload.get("data", [])
+            checked += len(items)
+            for item in items:
+                if item.get("tenderID") == ua_id:
+                    return item["id"], ""
+            next_offset = payload.get("next_page", {}).get("offset")
+            if not next_offset or not items:
+                break
+            params["offset"] = next_offset
+        debug_log.append(f"проверено {checked} записей")
+    except Exception as e:
+        debug_log.append(f"сбой API: {e}")
+
     try:
         headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-            "Accept": "application/json, text/plain, */*",
-            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Accept": "application/json",
             "Origin": f"{SCHEME}prozorro.gov.ua",
             "Referer": f"{SCHEME}prozorro.gov.ua/uk/search/tender",
         }
         r = requests.post(
             f"{SCHEME}prozorro.gov.ua/api/search/tenders",
-            data=f"text={ua_id}",
+            json={"text": ua_id},
             headers=headers,
             timeout=12
         )
+        debug_log.append(f"Search HTTP {r.status_code}")
         if r.status_code == 200:
-            j = r.json()
-            for item in j.get("data", []):
-                if item.get("tenderID") == ua_id and item.get("id"):
-                    return item["id"], ""
             m = re.search(r'"id"\s*:\s*"([a-f0-9]{32})"', r.text)
             if m and ua_id in r.text:
                 return m.group(1), ""
-    except Exception:
-        pass
+    except Exception as e:
+        debug_log.append(f"сбой Search: {e}")
 
-    # 2. Прямой проход с конца официального API (descending=1, по 1000 записей за запрос)
-    base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
-    for mode in [None, "_all_"]:
-        params = {"descending": 1, "limit": 1000, "opt_fields": "tenderID"}
-        if mode:
-            params["mode"] = mode
-        try:
-            for _ in range(15):  # проверяет 15 000 последних тендеров за ~3-4 секунды
-                resp = requests.get(base_url, params=params, timeout=12)
-                if resp.status_code != 200:
-                    break
-                payload = resp.json()
-                items = payload.get("data", [])
-                for item in items:
-                    if item.get("tenderID") == ua_id:
-                        return item["id"], ""
-                next_offset = payload.get("next_page", {}).get("offset")
-                if not next_offset or not items:
-                    break
-                params["offset"] = next_offset
-        except Exception:
-            pass
-
+    diag = " | ".join(debug_log)
     return "", (
-        f"Тендер {ua_id} не найден в публичном реестре.\n"
-        f"Скиньте PDF или DOCX файл тендерной документации прямо сюда в чат — я сразу сделаю разбор!"
+        f"Тендер {ua_id} не найден ({diag}).\n\n"
+        f"📦 Скиньте сюда **.zip архив** с Prozorro или отдельные файлы **.pdf / .docx** — я всё распакую и разберу!"
     )
 
 def get_tender_full_info(tender_id_or_ua: str) -> str:
@@ -173,7 +189,8 @@ def get_tender_full_info(tender_id_or_ua: str) -> str:
     )
 
 async def ask_ai(prompt: str) -> str:
-    for model in (PRIMARY_MODEL, FALLBACK_MODEL):
+    last_err = ""
+    for model in GROQ_MODELS:
         try:
             chat_completion = await groq_client.chat.completions.create(
                 messages=[
@@ -186,6 +203,6 @@ async def ask_ai(prompt: str) -> str:
             )
             return chat_completion.choices[0].message.content
         except Exception as e:
-            if model == FALLBACK_MODEL:
-                return f"Ошибка Groq API: {e}"
-    return "Не удалось получить ответ от нейросети."
+            last_err = str(e)
+            continue
+    return f"Ошибка Groq API: {last_err}"
