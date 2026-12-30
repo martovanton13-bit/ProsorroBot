@@ -11,7 +11,6 @@ from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
 from groq import AsyncGroq
 
-# ================= НАСТРОЙКИ ИЗ ПЕРЕМЕННЫХ ОКРУЖЕНИЯ =================
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 INVITE_CODE = os.getenv("INVITE_CODE", "vip2026")
@@ -21,7 +20,6 @@ KEYWORDS = [
     "генератор", "акумулятор", "акб", "зарядна станція",
     "дбж", "джерело безперебійного", "інвертор", "батарея"
 ]
-# =====================================================================
 
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
@@ -32,6 +30,9 @@ FALLBACK_MODEL = "llama-3.3-70b-versatile"
 
 SEEN_TENDERS = set()
 USERS_FILE = "allowed_users.json"
+SCHEME = "https://"
+PROZORRO_WEB = "prozorro.gov.ua"
+API_HOST = "public.api.openprocurement.org"
 
 def load_users() -> set:
     if os.path.exists(USERS_FILE):
@@ -91,10 +92,9 @@ def extract_text_from_url(url: str) -> str:
 
 def get_tender_full_info(tender_id_or_ua: str) -> str:
     internal_id = tender_id_or_ua
-    api_host = "public.api.openprocurement.org"
 
     if tender_id_or_ua.startswith("UA-"):
-        search_url = "https://prozorro.gov.ua"
+        search_url = f"{SCHEME}{PROZORRO_WEB}/api/search/tenders"
         res = requests.get(search_url, params={"text": tender_id_or_ua}, timeout=15)
         if res.status_code == 200:
             items = res.json().get("data", [])
@@ -105,7 +105,7 @@ def get_tender_full_info(tender_id_or_ua: str) -> str:
         else:
             return ""
 
-    resp = requests.get(f"https://{api_host}/api/2.5/tenders/{internal_id}", timeout=15)
+    resp = requests.get(f"{SCHEME}{API_HOST}/api/2.5/tenders/{internal_id}", timeout=15)
     if resp.status_code != 200:
         return ""
 
@@ -178,7 +178,7 @@ async def cmd_start(message: types.Message):
             save_users(ALLOWED_USERS)
 
         bot_info = await bot.get_me()
-        invite_link = f"https://t.me{bot_info.username}?start={INVITE_CODE}"
+        invite_link = f"{SCHEME}t.me/{bot_info.username}?start={INVITE_CODE}"
 
         await message.answer(
             "✅ Доступ открыт! Вы подписаны на рассылку свежих тендеров Prozorro.\n\n"
@@ -218,10 +218,9 @@ async def analyze_tender_link(message: types.Message):
 
 async def monitor_prozorro():
     await asyncio.sleep(5)
-    api_host = "public.api.openprocurement.org"
     while True:
         try:
-            url = f"https://{api_host}/api/2.5/tenders"
+            url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
             params = {"descending": 1, "limit": 50, "opt_fields": "tenderID,title,value,status"}
             resp = await asyncio.to_thread(requests.get, url, params=params, timeout=20)
             if resp.status_code == 200:
@@ -230,3 +229,9 @@ async def monitor_prozorro():
                     tid = t.get("id")
                     ua_id = t.get("tenderID")
                     if tid in SEEN_TENDERS:
+                        continue
+                    SEEN_TENDERS.add(tid)
+
+                    if t.get("status") != "active.tendering":
+                        continue
+
