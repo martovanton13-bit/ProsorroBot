@@ -16,17 +16,17 @@ MIN_BUDGET = int(os.getenv("MIN_BUDGET", "30000"))
 ADMIN_ID = os.getenv("ADMIN_ID", "")
 GROUP_ID = os.getenv("GROUP_ID", "")
 
-KEYWORDS = [
+KEYWORDS = (
     "генератор", "акумулятор", "акб", "зарядна станція",
     "дбж", "джерело безперебійного", "інвертор", "батарея"
-]
+)
 CPV_PREFIXES = ("3112", "314", "3115")
 
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
 SEEN_TENDERS = set()
-LAST_CONTEXT = {}
+LAST_CONTEXT = dict()
 USERS_FILE = "allowed_users.json"
 
 def load_users() -> set:
@@ -62,7 +62,7 @@ def is_tender_relevant(t: dict) -> bool:
     if any(kw in title for kw in KEYWORDS):
         return True
 
-    items = t.get("items") or []
+    items = t.get("items") or list()
     for item in items:
         desc = item.get("description", "").lower()
         cpv = item.get("classification", {}).get("id", "")
@@ -128,7 +128,7 @@ async def cmd_scan(message: types.Message):
         if resp.status_code != 200:
             break
         payload = resp.json()
-        tenders_list = payload.get("data") or []
+        tenders_list = payload.get("data") or list()
         for t in tenders_list:
             tid = t.get("id")
             if tid in SEEN_TENDERS:
@@ -257,4 +257,3 @@ async def monitor_prozorro():
             while True:
                 resp = await asyncio.to_thread(requests.get, url, params=params, timeout=20)
                 if resp.status_code != 200:
-                    break
