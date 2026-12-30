@@ -26,7 +26,7 @@ bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
 SEEN_TENDERS = set()
-LAST_CONTEXT: dict[int, str] = {}
+LAST_CONTEXT = {}
 USERS_FILE = "allowed_users.json"
 
 def load_users() -> set:
@@ -62,7 +62,8 @@ def is_tender_relevant(t: dict) -> bool:
     if any(kw in title for kw in KEYWORDS):
         return True
 
-    for item in t.get("items", []):
+    items = t.get("items") or []
+    for item in items:
         desc = item.get("description", "").lower()
         cpv = item.get("classification", {}).get("id", "")
         if any(kw in desc for kw in KEYWORDS) or cpv.startswith(CPV_PREFIXES):
@@ -127,7 +128,8 @@ async def cmd_scan(message: types.Message):
         if resp.status_code != 200:
             break
         payload = resp.json()
-        for t in payload.get("data", []):
+        tenders_list = payload.get("data") or []
+        for t in tenders_list:
             tid = t.get("id")
             if tid in SEEN_TENDERS:
                 continue
@@ -256,4 +258,3 @@ async def monitor_prozorro():
                 resp = await asyncio.to_thread(requests.get, url, params=params, timeout=20)
                 if resp.status_code != 200:
                     break
-                payload = resp.json()
