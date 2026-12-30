@@ -1,4 +1,3 @@
-import datetime
 import io
 import os
 import re
@@ -68,53 +67,42 @@ def extract_text_from_url(url: str, title: str = "") -> str:
 
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
+
+    # 1. Прямой запрос к поисковому API портала Prozorro (находит тендер любой давности за 0.5 сек)
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Origin": f"{SCHEME}prozorro.gov.ua",
+            "Referer": f"{SCHEME}prozorro.gov.ua/uk/search/tender",
+        }
+        r = requests.post(
+            f"{SCHEME}prozorro.gov.ua/api/search/tenders",
+            data=f"text={ua_id}",
+            headers=headers,
+            timeout=12
+        )
+        if r.status_code == 200:
+            j = r.json()
+            for item in j.get("data", []):
+                if item.get("tenderID") == ua_id and item.get("id"):
+                    return item["id"], ""
+            m = re.search(r'"id"\s*:\s*"([a-f0-9]{32})"', r.text)
+            if m and ua_id in r.text:
+                return m.group(1), ""
+    except Exception:
+        pass
+
+    # 2. Прямой проход с конца официального API (descending=1, по 1000 записей за запрос)
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
-
-    # Способ 1: Точный прыжок в API по дате из самого номера UA-YYYY-MM-DD-...
-    date_match = re.match(r"UA-(\d{4}-\d{2}-\d{2})-", ua_id, re.IGNORECASE)
-    if date_match:
-        date_str = date_match.group(1)
-        try:
-            dt = datetime.date.fromisoformat(date_str)
-            # Начинаем поиск с 00:00 дня публикации тендера и идем вперед (descending=0)
-            start_offset = f"{dt.isoformat()}T00:00:00+02:00"
-            for mode in [None, "_all_"]:
-                params = {
-                    "offset": start_offset,
-                    "descending": 0,
-                    "limit": 100,
-                    "opt_fields": "tenderID,dateModified"
-                }
-                if mode:
-                    params["mode"] = mode
-
-                for _ in range(40):  # до 4000 тендеров с момента старта дня (обычно находит на 1-5 странице)
-                    resp = requests.get(base_url, params=params, timeout=12)
-                    if resp.status_code != 200:
-                        break
-                    payload = resp.json()
-                    items = payload.get("data", [])
-                    for item in items:
-                        if item.get("tenderID") == ua_id:
-                            return item["id"], ""
-                    # Если ушли дальше чем на +2 дня от даты создания, останавливаемся
-                    if items and items[-1].get("dateModified", "")[:10] > (dt + datetime.timedelta(days=2)).isoformat():
-                        break
-                    next_offset = payload.get("next_page", {}).get("offset")
-                    if not next_offset or not items:
-                        break
-                    params["offset"] = next_offset
-        except Exception:
-            pass
-
-    # Способ 2: Поиск с конца ленты (для недавно измененных тендеров)
     for mode in [None, "_all_"]:
-        params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
+        params = {"descending": 1, "limit": 1000, "opt_fields": "tenderID"}
         if mode:
             params["mode"] = mode
         try:
-            for _ in range(25):
-                resp = requests.get(base_url, params=params, timeout=10)
+            for _ in range(15):  # проверяет 15 000 последних тендеров за ~3-4 секунды
+                resp = requests.get(base_url, params=params, timeout=12)
                 if resp.status_code != 200:
                     break
                 payload = resp.json()
@@ -130,9 +118,8 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
             pass
 
     return "", (
-        f"Не удалось найти тендер {ua_id} в открытом API Prozorro.\n\n"
-        f"💡 **Если это закрытая закупка (Постанова № 1275) или сайт площадки временно не отдает ID:** "
-        f"просто скачайте файлы тендерной документации (PDF или DOCX) со страницы тендера и **отправьте их сюда в чат** — я прочитаю их и сделаю полный разбор!"
+        f"Тендер {ua_id} не найден в публичном реестре.\n"
+        f"Скиньте PDF или DOCX файл тендерной документации прямо сюда в чат — я сразу сделаю разбор!"
     )
 
 def get_tender_full_info(tender_id_or_ua: str) -> str:
