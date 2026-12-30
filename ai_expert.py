@@ -54,7 +54,7 @@ def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
                     parts.append(" | ".join([c.text.strip() for c in row.cells if c.text.strip()]))
             return "\n".join(parts)
         elif fname.endswith(".zip"):
-            out = []
+            out = list()
             with zipfile.ZipFile(data) as zf:
                 for zname in zf.namelist():
                     if zname.lower().endswith((".pdf", ".docx")) and not zname.startswith("__MACOSX"):
@@ -82,11 +82,9 @@ def extract_text_from_url(url: str, title: str = "") -> str:
     except Exception:
         pass
     return ""
-
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
 
-    # 1. Поисковый шлюз портала Prozorro (находит тендер любой давности)
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         "Accept": "application/json, text/plain, */*",
@@ -106,7 +104,6 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
         except Exception:
             pass
 
-    # 2. Публичный поиск площадок (Zakupivli.Pro / Clarity)
     mirrors = (
         (f"{SCHEME}zakupivli.pro/api/v2/public/tenders", {"q": ua_id}),
         (f"{SCHEME}clarity-project.info/api/tender.search", {"q": ua_id}),
@@ -121,7 +118,6 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
         except Exception:
             pass
 
-    # 3. Быстрый проход по свежим обновлениям официального API
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
     params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
     try:
@@ -144,9 +140,30 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
         f"Не удалось автоматически забрать {ua_id} из API (возможно, закупка закрытая по Постановлению №1275).\n"
         f"Скачайте со страницы тендера архив или файлы (.pdf / .docx) и киньте прямо сюда в чат — я всё прочитаю!"
     )
+def get_tender_full_info(tender_id_or_url: str) -> str:
+    raw = normalize_ua_id(tender_id_or_url)
+    internal_id = ""
 
-def get_tender_full_info(tender_id_or_ua: str) -> str:
-    internal_id = normalize_ua_id(tender_id_or_ua)
+    m = re.search(r"(UA-\d{4}-\d{2}-\d{2}-\d+-[a-z0-9]+|[a-f0-9]{32})", raw, re.IGNORECASE)
+    if m:
+        internal_id = m.group(1)
+    elif raw.startswith("http"):
+        try:
+            page = requests.get(raw, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            if page.status_code == 200:
+                m_page = re.search(r"(UA-\d{4}-\d{2}-\d{2}-\d+-[a-z0-9]+)", page.text, re.IGNORECASE)
+                if m_page:
+                    internal_id = normalize_ua_id(m_page.group(1))
+                else:
+                    m_hex = re.search(r'"(?:tender_?id|id)"\s*:\s*"([a-f0-9]{32})"', page.text, re.IGNORECASE)
+                    if m_hex:
+                        internal_id = m_hex.group(1)
+        except Exception as e:
+            return f"ОШИБКА: Не удалось открыть ссылку площадки ({e})"
+
+    if not internal_id:
+        return "ОШИБКА ПОИСКА: Не удалось найти номер тендера (UA-...) по этой ссылке. Скопируйте номер UA-2026-... или скиньте файлы ТД."
+
     if internal_id.upper().startswith("UA-"):
         internal_id, err = find_uuid_by_ua_id(internal_id)
         if not internal_id:
@@ -154,7 +171,7 @@ def get_tender_full_info(tender_id_or_ua: str) -> str:
 
     resp = requests.get(f"{SCHEME}{API_HOST}/api/2.5/tenders/{internal_id}", timeout=15)
     if resp.status_code != 200:
-        return f"ОШИБКА API: Не удалось открыть тендер (HTTP {resp.status_code})"
+        return f"ОШИБКА API: Не удалось открыть карточку {internal_id} (HTTP {resp.status_code})"
 
     data = resp.json().get("data", {})
     val = data.get("value", {})
