@@ -60,7 +60,7 @@ async def cmd_start(message: types.Message):
             "✅ Доступ открыт! Вы подписаны на рассылку свежих тендеров Prozorro.\n\n"
             "• Я автоматически присылаю сюда новые тендеры по генераторам и аккумуляторам.\n"
             "• Отправьте мне **ссылку на конкретный тендер** или его номер (`UA-2026-...`) — я прочитаю документацию по Постановлению №1178, посчитаю маржу и найду поставщиков.\n"
-            "• Если закупка оборонная (закрытая) — просто **скиньте мне PDF или Word-файл** тендерной документации прямо в чат, и я разберу его!\n\n"
+            "• Также можете просто **скинуть сюда .zip архив с Prozorro или файлы .pdf / .docx** — я всё распакую, прочитаю и сделаю полный разбор!\n\n"
             f"🔗 Ссылка для сестры / команды:\n{invite_link}"
         )
     else:
@@ -74,11 +74,11 @@ async def analyze_uploaded_doc(message: types.Message):
 
     doc = message.document
     fname = doc.file_name or ""
-    if not fname.lower().endswith((".pdf", ".docx")):
-        await message.reply("⚠️ Пока я умею читать только файлы формата **.pdf** и **.docx**. Скиньте документацию в одном из этих форматов.")
+    if not fname.lower().endswith((".pdf", ".docx", ".zip")):
+        await message.reply("⚠️ Я читаю файлы **.pdf**, **.docx** и **.zip архивы** с Prozorro. Скиньте документацию в одном из этих форматов.")
         return
 
-    wait_msg = await message.reply(f"📄 Скачиваю и читаю файл **{fname}**, проверяю по Постановлению №1178 и ищу поставщиков...")
+    wait_msg = await message.reply(f"📄 Скачиваю и читаю **{fname}**, проверяю по Постановлению №1178 и ищу поставщиков...")
     buf = io.BytesIO()
     await bot.download(doc, destination=buf)
     text = await asyncio.to_thread(extract_text_from_bytes, buf.getvalue(), fname)
@@ -89,10 +89,10 @@ async def analyze_uploaded_doc(message: types.Message):
 
     caption = message.caption or ""
     analysis = await ask_ai(
-        f"Пользователь загрузил файл тендерной документации вручную (вероятно, закупка закрытая/оборонная).\n"
+        f"Пользователь загрузил документацию тендера вручную.\n"
         f"Комментарий пользователя: {caption}\n"
         f"Имя файла: {fname}\n\n"
-        f"ТЕКСТ ДОКУМЕНТА:\n{text[:18000]}"
+        f"ТЕКСТ ДОКУМЕНТОВ:\n{text[:18000]}"
     )
 
     await wait_msg.delete()
@@ -114,7 +114,7 @@ async def analyze_tender_link(message: types.Message):
 
     match = re.search(r"(?i)(UA-\d{4}-\d{2}-\d{2}-\d+-[a-zа-яё0-9]+|[a-f0-9]{32})", message.text)
     if not match:
-        await message.reply("Не нашел ID тендера. Откройте конкретный заказ на Prozorro и отправьте ссылку вида `https://prozorro.gov.ua...`")
+        await message.reply("Не нашел ID тендера. Откройте конкретный заказ на Prozorro и отправьте ссылку вида `https://prozorro.gov.ua/uk/tender/UA-2026-...`")
         return
 
     tender_id = match.group(1)
