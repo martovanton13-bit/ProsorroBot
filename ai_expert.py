@@ -82,37 +82,19 @@ def extract_text_from_url(url: str, title: str = "") -> str:
     except Exception:
         pass
     return ""
+READER_PREFIX = "https://jina.ai"
+
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
 
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
-        "Origin": f"{SCHEME}prozorro.gov.ua",
-        "Referer": f"{SCHEME}prozorro.gov.ua/uk/search/tender",
-    }
-    for url, payload in (
-        (f"{SCHEME}prozorro.gov.ua/api/search/tenders", {"text": ua_id}),
-        (f"{SCHEME}prozorro.gov.ua/api/search/tenders", {"query": ua_id}),
+    for target in (
+        f"{READER_PREFIX}{SCHEME}prozorro.gov.ua/uk/tender/{ua_id}",
+        f"{READER_PREFIX}{SCHEME}prozorro.gov.ua/tender/{ua_id}",
     ):
         try:
-            r = requests.post(url, json=payload, headers=headers, timeout=12)
-            if r.status_code == 200 and ua_id in r.text:
-                m = re.search(r'"id"\s*:\s*"([a-f0-9]{32})"', r.text)
-                if m:
-                    return m.group(1), ""
-        except Exception:
-            pass
-
-    mirrors = (
-        (f"{SCHEME}zakupivli.pro/api/v2/public/tenders", {"q": ua_id}),
-        (f"{SCHEME}clarity-project.info/api/tender.search", {"q": ua_id}),
-    )
-    for m_url, m_params in mirrors:
-        try:
-            mr = requests.get(m_url, params=m_params, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-            if mr.status_code == 200 and ua_id in mr.text:
-                m = re.search(r'([a-f0-9]{32})', mr.text)
+            r = requests.get(target, headers={"User-Agent": "Mozilla/5.0"}, timeout=18)
+            if r.status_code == 200:
+                m = re.search(r'([a-f0-9]{32})', r.text)
                 if m:
                     return m.group(1), ""
         except Exception:
@@ -121,7 +103,7 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
     params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
     try:
-        for _ in range(50):
+        for _ in range(60):
             resp = requests.get(base_url, params=params, timeout=10)
             if resp.status_code != 200:
                 break
@@ -137,40 +119,52 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
         pass
 
     return "", (
-        f"Не удалось автоматически забрать {ua_id} из API (возможно, закупка закрытая по Постановлению №1275).\n"
-        f"Скачайте со страницы тендера архив или файлы (.pdf / .docx) и киньте прямо сюда в чат — я всё прочитаю!"
+        f"Не удалось автоматически открыть {ua_id} (вероятно, закупка скрыта по Постановлению №1275 или ещё не проиндексирована).\n"
+        f"Скачайте со страницы тендера .zip архив или файлы (.pdf / .docx) и киньте прямо сюда в чат — я прочитаю за 5 секунд!"
     )
 def get_tender_full_info(tender_id_or_url: str) -> str:
     raw = normalize_ua_id(tender_id_or_url)
     internal_id = ""
+    fallback_web_text = ""
 
     m = re.search(r"(UA-\d{4}-\d{2}-\d{2}-\d+-[a-z0-9]+|[a-f0-9]{32})", raw, re.IGNORECASE)
     if m:
         internal_id = m.group(1)
-    elif raw.startswith("http"):
+
+    if raw.startswith("http"):
         try:
-            page = requests.get(raw, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-            if page.status_code == 200:
-                m_page = re.search(r"(UA-\d{4}-\d{2}-\d{2}-\d+-[a-z0-9]+)", page.text, re.IGNORECASE)
-                if m_page:
-                    internal_id = normalize_ua_id(m_page.group(1))
-                else:
-                    m_hex = re.search(r'"(?:tender_?id|id)"\s*:\s*"([a-f0-9]{32})"', page.text, re.IGNORECASE)
-                    if m_hex:
-                        internal_id = m_hex.group(1)
-        except Exception as e:
-            return f"ОШИБКА: Не удалось открыть ссылку площадки ({e})"
+            clean_url = raw.split("#")[0]
+            jr = requests.get(f"{READER_PREFIX}{clean_url}", headers={"User-Agent": "Mozilla/5.0"}, timeout=18)
+            if jr.status_code == 200 and len(jr.text) > 300:
+                fallback_web_text = jr.text[:16000]
+                if not internal_id:
+                    m_ua = re.search(r"(UA-\d{4}-\d{2}-\d{2}-\d+-[a-z0-9]+)", jr.text, re.IGNORECASE)
+                    if m_ua:
+                        internal_id = normalize_ua_id(m_ua.group(1))
+                m_hex = re.search(r'([a-f0-9]{32})', jr.text)
+                if m_hex:
+                    internal_id = m_hex.group(1)
+        except Exception:
+            pass
+
+    if internal_id and internal_id.upper().startswith("UA-"):
+        found_hex, err = find_uuid_by_ua_id(internal_id)
+        if found_hex:
+            internal_id = found_hex
+        elif fallback_web_text:
+            return f"ДАННЫЕ СО СТРАНИЦЫ ТЕНДЕРА:\n{fallback_web_text}"
+        else:
+            return f"ОШИБКА ПОИСКА: {err}"
 
     if not internal_id:
-        return "ОШИБКА ПОИСКА: Не удалось найти номер тендера (UA-...) по этой ссылке. Скопируйте номер UA-2026-... или скиньте файлы ТД."
-
-    if internal_id.upper().startswith("UA-"):
-        internal_id, err = find_uuid_by_ua_id(internal_id)
-        if not internal_id:
-            return f"ОШИБКА ПОИСКА: {err}"
+        if fallback_web_text:
+            return f"ДАННЫЕ СО СТРАНИЦЫ ТЕНДЕРА:\n{fallback_web_text}"
+        return "ОШИБКА ПОИСКА: Не удалось распознать номер тендера. Киньте ссылку вида https://prozorro.gov.ua... или файлы ТД."
 
     resp = requests.get(f"{SCHEME}{API_HOST}/api/2.5/tenders/{internal_id}", timeout=15)
     if resp.status_code != 200:
+        if fallback_web_text:
+            return f"ДАННЫЕ СО СТРАНИЦЫ ТЕНДЕРА:\n{fallback_web_text}"
         return f"ОШИБКА API: Не удалось открыть карточку {internal_id} (HTTP {resp.status_code})"
 
     data = resp.json().get("data", {})
