@@ -6,7 +6,7 @@ import requests
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
-from ai_expert import get_tender_full_info, ask_ai, SCHEME, PROZORRO_WEB, API_HOST
+from ai_expert import get_tender_full_info, ask_ai, SCHEME, API_HOST
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 INVITE_CODE = os.getenv("INVITE_CODE", "vip2026")
@@ -58,13 +58,13 @@ async def cmd_start(message: types.Message):
         await message.answer(
             "✅ Доступ открыт! Вы подписаны на рассылку свежих тендеров Prozorro.\n\n"
             "• Я автоматически присылаю сюда новые тендеры по генераторам и аккумуляторам.\n"
-            "• Скиньте мне ссылку на тендер с prozorro.gov.ua — я прочитаю документацию по Постановлению №1178, посчитаю маржу, найду поставщиков и дам план действий.\n\n"
+            "• Скиньте мне ссылку на тендер или его номер (например, UA-2026-12-25-002320-a) — я прочитаю документацию по Постановлению №1178, посчитаю маржу, найду поставщиков и дам план действий.\n\n"
             f"🔗 Ссылка для сестры / команды:\n{invite_link}"
         )
     else:
         await message.answer("🔒 Это закрытый бот. Перейдите по пригласительной ссылке от владельца.")
 
-@dp.message(F.text.contains("prozorro.gov.ua"))
+@dp.message(F.text.regexp(r"(prozorro\.gov\.ua|UA-\d{4}-\d{2}-\d{2}|[a-f0-9]{32})"))
 async def analyze_tender_link(message: types.Message):
     if message.from_user.id not in ALLOWED_USERS:
         await message.answer("🔒 У вас нет доступа. Перейдите по пригласительной ссылке.")
@@ -72,15 +72,15 @@ async def analyze_tender_link(message: types.Message):
 
     match = re.search(r"(UA-\d{4}-\d{2}-\d{2}-\d+-[a-z0-9]+|[a-f0-9]{32})", message.text)
     if not match:
-        await message.reply("Не нашел ID тендера в ссылке.")
+        await message.reply("Не нашел ID тендера. Отправьте ссылку на тендер или его номер вида UA-2026-...")
         return
 
     tender_id = match.group(1)
-    wait_msg = await message.reply("⏳ Скачиваю тендер, читаю документацию и ищу поставщиков... Подождите 15–20 секунд.")
+    wait_msg = await message.reply("⏳ Ищу тендер в базе Prozorro, читаю документацию и ищу поставщиков... Подождите 15–20 секунд.")
 
     context = await asyncio.to_thread(get_tender_full_info, tender_id)
-    if not context:
-        await wait_msg.edit_text("❌ Не удалось загрузить данные тендера из Prozorro.")
+    if not context or context.startswith("ОШИБКА"):
+        await wait_msg.edit_text(f"❌ {context or 'Пустой ответ от API Prozorro'}")
         return
 
     analysis = await ask_ai(f"Проанализируй этот тендер максимально подробно:\n\n{context}")
@@ -112,7 +112,7 @@ async def monitor_prozorro():
                     amount = t.get("value", {}).get("amount", 0)
 
                     if amount >= MIN_BUDGET and any(kw in title for kw in KEYWORDS):
-                        link = f"{SCHEME}{PROZORRO_WEB}/tender/{ua_id}"
+                        link = f"{SCHEME}prozorro.gov.ua/tender/{ua_id}"
                         text = (
                             f"🔥 Новый подходящий тендер!\n\n"
                             f"📌 {t.get('title')}\n"
