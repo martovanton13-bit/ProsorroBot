@@ -14,7 +14,6 @@ from groq import AsyncGroq
 # ================= НАСТРОЙКИ ИЗ ПЕРЕМЕННЫХ ОКРУЖЕНИЯ =================
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-# Секретное слово для пригласительной ссылки: https://t.me
 INVITE_CODE = os.getenv("INVITE_CODE", "vip2026")
 
 MIN_BUDGET = int(os.getenv("MIN_BUDGET", "30000"))
@@ -185,7 +184,7 @@ async def cmd_start(message: types.Message):
             "✅ Доступ открыт! Вы подписаны на рассылку свежих тендеров Prozorro.\n\n"
             "Что я умею:\n"
             "1. Автоматически присылаю сюда новые тендеры по генераторам и аккумуляторам.\n"
-            "2. Разбираю любой тендер по ссылке — просто отправьте мне ссылку вида https://prozorro.gov.ua..., "
+            "2. Разбираю любой тендер по ссылке — просто отправьте мне ссылку на тендер с prozorro.gov.ua, "
             "и я изучу всю документацию по Постановлению №1178, посчитаю маржу, найду поставщиков с телефонами и дам план действий.\n\n"
             f"🔗 Ссылка-приглашение для вашей команды (например, для сестры):\n{invite_link}"
         )
@@ -230,3 +229,4 @@ async def monitor_prozorro():
                 for t in tenders:
                     tid = t.get("id")
                     ua_id = t.get("tenderID")
+                    if tid in SEEN_TENDERS:
