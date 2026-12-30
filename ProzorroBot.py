@@ -11,16 +11,34 @@ from ai_expert import get_tender_full_info, ask_ai, extract_text_from_bytes, SCH
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 INVITE_CODE = os.getenv("INVITE_CODE", "vip2026")
-MIN_BUDGET = int(os.getenv("MIN_BUDGET", "30000"))
+DEFAULT_MIN_BUDGET = int(os.getenv("MIN_BUDGET", "30000"))
 
 ADMIN_ID = os.getenv("ADMIN_ID", "")
 GROUP_ID = os.getenv("GROUP_ID", "")
 
-KEYWORDS = (
+# Твои целевые сферы (энергетика, резервное питание, электрооборудование)
+DEFAULT_KEYWORDS = (
     "генератор", "акумулятор", "акб", "зарядна станція",
-    "дбж", "джерело безперебійного", "інвертор", "батарея"
+    "дбж", "джерело безперебійного", "інвертор", "батарея",
+    "сонячна панель", "стабілізатор напруги", "електростанція"
 )
+# Целевые коды ДК 021:2015: 3112 (генераторы), 314 (аккумуляторы/батареи), 3115 (инверторы/ИБП)
 CPV_PREFIXES = ("3112", "314", "3115")
+
+# Жёсткий стоп-лист: еда, продукты, медицина, одежда, стройка, уборка и т.д.
+STOP_WORDS = (
+    "продукт", "харчуван", "м'ясо", "мясо", "молоко", "хліб", "овочі", "фрукти",
+    "крупа", "цукор", "борошно", "олія", "сир", "масло", "риба", "яйця", "ковбас",
+    "напої", "вода питна", "кейтеринг", "їдальн", "медикамент", "лікарськ", "препарат",
+    "одяг", "взуття", "папір", "канцеляр", "прибиран", "ремонт доріг", "бензин", "дизпаливо"
+)
+# Запрещённые пищевые и медицинские разделы ДК
+STOP_CPV_PREFIXES = ("03", "15", "18", "33", "55", "85", "90")
+
+STATUS_LABELS = {
+    "active.tendering": "🟢 Подання пропозицій",
+    "active.enquiries": "🟡 Період уточнень",
+}
 
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
@@ -28,6 +46,13 @@ dp = Dispatcher()
 SEEN_TENDERS = set()
 LAST_CONTEXT = dict()
 USERS_FILE = "allowed_users.json"
+
+SEARCH_FILTER = {
+    "min_price": DEFAULT_MIN_BUDGET,
+    "max_price": None,
+    "keywords": list(DEFAULT_KEYWORDS),
+    "use_cpv": True,
+}
 
 def load_users() -> set:
     users = set()
@@ -51,22 +76,76 @@ def save_users(users: set):
 
 ALLOWED_USERS = load_users()
 
-def is_tender_relevant(t: dict) -> bool:
-    if t.get("status") not in ("active.tendering", "active.enquiries"):
+def parse_scan_params(raw_text: str) -> dict:
+    """Разбирает запрос вида '/scan генератор цена 30000 до 60000'."""
+    text = re.sub(r"^/(scan|skan)(@\w+)?", "", raw_text, flags=re.IGNORECASE).strip()
+    if not text:
+        return dict(SEARCH_FILTER)
+
+    nums = [int(n.replace(" ", "")) for n in re.findall(r"\d[\d\s]{2,}", text)]
+    min_p = SEARCH_FILTER["min_price"]
+    max_p = SEARCH_FILTER["max_price"]
+
+    if len(nums) >= 2:
+        min_p, max_p = min(nums[0], nums[1]), max(nums[0], nums[1])
+    elif len(nums) == 1:
+        if re.search(r"(до|max|макс)", text, re.IGNORECASE):
+            max_p = nums[0]
+        else:
+            min_p = nums[0]
+            max_p = None
+
+    cleaned = re.sub(r"\d[\d\s]*", " ", text.lower())
+    cleaned = re.sub(r"\b(цена|ціна|от|від|до|грн|uah|бюджет|по|на|и|і)\b", " ", cleaned)
+    words = [w.strip(",.;:-") for w in cleaned.split() if len(w.strip(",.;:-")) >= 3]
+
+    if words:
+        kw_list = words
+        use_cpv = False
+    else:
+        kw_list = list(DEFAULT_KEYWORDS)
+        use_cpv = True
+
+    return {
+        "min_price": min_p,
+        "max_price": max_p,
+        "keywords": kw_list,
+        "use_cpv": use_cpv,
+    }
+
+def is_tender_relevant(t: dict, flt: dict = None) -> bool:
+    flt = flt or SEARCH_FILTER
+    if t.get("status") not in STATUS_LABELS:
         return False
+
     amount = t.get("value", {}).get("amount", 0)
-    if amount < MIN_BUDGET:
+    if flt["min_price"] is not None and amount < flt["min_price"]:
+        return False
+    if flt["max_price"] is not None and amount > flt["max_price"]:
         return False
 
     title = t.get("title", "").lower()
-    if any(kw in title for kw in KEYWORDS):
-        return True
+    # Мгновенный отсев еды и непрофильных закупок по названию
+    if any(sw in title for sw in STOP_WORDS):
+        return False
 
     items = t.get("items") or list()
     for item in items:
+        cpv = item.get("classification", {}).get("id", "")
+        desc = item.get("description", "").lower()
+        if cpv.startswith(STOP_CPV_PREFIXES) or any(sw in desc for sw in STOP_WORDS):
+            return False
+
+    keywords = flt["keywords"]
+    if any(kw in title for kw in keywords):
+        return True
+
+    for item in items:
         desc = item.get("description", "").lower()
         cpv = item.get("classification", {}).get("id", "")
-        if any(kw in desc for kw in KEYWORDS) or cpv.startswith(CPV_PREFIXES):
+        if any(kw in desc for kw in keywords):
+            return True
+        if flt.get("use_cpv") and cpv.startswith(CPV_PREFIXES):
             return True
 
     return False
@@ -75,17 +154,20 @@ def format_tender_card(t: dict) -> str:
     ua_id = t.get("tenderID", "")
     title = t.get("title", "Без названия")
     amount = t.get("value", {}).get("amount", 0)
+    status_text = STATUS_LABELS.get(t.get("status"), t.get("status", ""))
     end_date = t.get("tenderPeriod", {}).get("endDate", "")[:10]
     link = f"{SCHEME}prozorro.gov.ua/tender/{ua_id}"
     return (
-        f"🔥 Новый подходящий тендер!\n\n"
+        f"🔥 Подходящий тендер!\n\n"
         f"📌 {title}\n"
+        f"📊 Статус: {status_text}\n"
         f"💰 Бюджет: {amount:,.0f} грн\n"
         f"⏳ Подача до: {end_date or 'уточняется'}\n"
         f"🔢 Номер: {ua_id}\n"
         f"🔗 Ссылка: {link}\n\n"
         f"Киньте ссылку или архив ТД сюда для разбора."
     )
+
 
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
@@ -102,28 +184,44 @@ async def cmd_start(message: types.Message):
         invite_link = f"{SCHEME}t.me/{bot_info.username}?start={INVITE_CODE}"
 
         await message.answer(
-            "✅ Доступ открыт! Авто-мониторинг Prozorro активен.\n\n"
-            "• Бот сам проверяет Prozorro каждые 5 минут и присылает тендеры по генераторам, АКБ, ИБП и инверторам.\n"
-            "• Нажмите /scan, чтобы прямо сейчас просканировать последние 300 тендеров.\n"
-            "• Киньте ссылку, номер (UA-2026-...) или .zip/.pdf/.docx файл — сделаю разбор.\n"
-            "• После разбора можете просто написать мне свои закупочные цены или задать любой вопрос по тендеру — я пересчитаю маржу и отвечу!\n\n"
+            "✅ Доступ открыт! Авто-мониторинг Prozorro активен (только твои сферы: генераторы, АКБ, ИБП, инверторы; еда и прочее исключены).\n\n"
+            "• Поиск с фильтрами в чате:\n"
+            "  /scan цена 30000 до 60000\n"
+            "  /scan генератор 50000 до 200000\n"
+            "  /scan акумулятор 30000 до 100000\n\n"
+            "• Киньте ссылку, номер (UA-2026-...) или .zip/.pdf/.docx файл — сделаю короткий разбор.\n"
+            "• После разбора напишите свои закупочные цены — посчитаю маржу!\n\n"
             f"🔗 Ссылка для команды:\n{invite_link}"
         )
     else:
         await message.answer("🔒 Это закрытый бот. Перейдите по пригласительной ссылке от владельца.")
 
-@dp.message(Command("scan"))
+@dp.message(Command("scan", "skan"))
 async def cmd_scan(message: types.Message):
     if message.from_user.id not in ALLOWED_USERS:
         await message.answer("🔒 Нет доступа. Введите пригласительную ссылку.")
         return
 
-    wait_msg = await message.reply("🔎 Сканирую последние 300 тендеров в Prozorro...")
+    global SEARCH_FILTER
+    SEARCH_FILTER = parse_scan_params(message.text or "")
+
+    price_info = f"от {SEARCH_FILTER['min_price']:,} грн"
+    if SEARCH_FILTER["max_price"]:
+        price_info += f" до {SEARCH_FILTER['max_price']:,} грн"
+    kw_info = ", ".join(SEARCH_FILTER["keywords"][:4])
+
+    wait_msg = await message.reply(
+        f"🔎 Ищу профильные тендеры (Подання пропозицій / Період уточнень)...\n"
+        f"💰 Бюджет: {price_info}\n"
+        f"🏷 Сфера: {kw_info} (еда/непрофильное исключено)"
+    )
+
     url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
     params = {"descending": 1, "limit": 100, "opt_fields": "tenderID,title,value,status,items,tenderPeriod"}
     found = 0
+    seen_in_scan = set()
 
-    for _ in range(3):
+    for _ in range(25):  # Просматриваем до 2500 последних обновлений (~5 сек)
         resp = await asyncio.to_thread(requests.get, url, params=params, timeout=20)
         if resp.status_code != 200:
             break
@@ -131,18 +229,28 @@ async def cmd_scan(message: types.Message):
         tenders_list = payload.get("data") or list()
         for t in tenders_list:
             tid = t.get("id")
-            if tid in SEEN_TENDERS:
+            if tid in seen_in_scan:
                 continue
-            if is_tender_relevant(t):
+            seen_in_scan.add(tid)
+            if is_tender_relevant(t, SEARCH_FILTER):
                 SEEN_TENDERS.add(tid)
                 found += 1
                 await message.answer(format_tender_card(t))
+                if found >= 10:
+                    break
+        if found >= 10:
+            break
         next_offset = payload.get("next_page", {}).get("offset")
         if not next_offset:
             break
         params["offset"] = next_offset
 
-    await wait_msg.edit_text(f"✅ Сканирование завершено. Найдено новых тендеров: {found}.")@dp.message(F.document)
+    await wait_msg.edit_text(
+        f"✅ Готово! Найдено профильных тендеров: {found}.\n"
+        f"Фильтр ({price_info} | {kw_info}) сохранён для авто-рассылки."
+    )
+
+@dp.message(F.document)
 async def analyze_uploaded_doc(message: types.Message):
     if message.from_user.id not in ALLOWED_USERS:
         await message.answer("🔒 У вас нет доступа. Перейдите по пригласительной ссылке.")
@@ -265,7 +373,7 @@ async def monitor_prozorro():
                         continue
                     SEEN_TENDERS.add(tid)
 
-                    if is_tender_relevant(t):
+                    if is_tender_relevant(t, SEARCH_FILTER):
                         card = format_tender_card(t)
                         for uid in list(ALLOWED_USERS):
                             try:
@@ -306,5 +414,3 @@ async def main():
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
-    asyncio.run(main())
-
