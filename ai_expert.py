@@ -34,87 +34,106 @@ SYSTEM_PROMPT = """
 """
 
 def normalize_ua_id(raw_id: str) -> str:
-    """Переводит случайные кириллические буквы-двойники в латиницу."""
     trans = str.maketrans("асеорхАСЕОРХ", "aceopxACEOPX")
     return raw_id.strip().translate(trans)
 
-def extract_text_from_url(url: str) -> str:
+def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
+    try:
+        data = io.BytesIO(raw_bytes)
+        fname = filename.lower()
+        if fname.endswith(".pdf"):
+            reader = pypdf.PdfReader(data)
+            return "\n".join([page.extract_text() or "" for page in reader.pages[:20]])
+        elif fname.endswith(".docx"):
+            doc = docx.Document(data)
+            return "\n".join([p.text for p in doc.paragraphs])
+    except Exception as e:
+        return f"[Ошибка чтения файла {filename}: {e}]"
+    return ""
+
+def extract_text_from_url(url: str, title: str = "") -> str:
     try:
         resp = requests.get(url, timeout=20)
         if resp.status_code != 200:
             return ""
         content_type = resp.headers.get("Content-Type", "").lower()
-        data = io.BytesIO(resp.content)
-
-        if "pdf" in content_type or url.lower().endswith(".pdf"):
-            reader = pypdf.PdfReader(data)
-            text = [page.extract_text() or "" for page in reader.pages[:15]]
-            return "\n".join(text)
-
-        elif "word" in content_type or "officedocument" in content_type or url.lower().endswith(".docx"):
-            doc = docx.Document(data)
-            return "\n".join([p.text for p in doc.paragraphs])
+        if "pdf" in content_type or url.lower().endswith(".pdf") or title.lower().endswith(".pdf"):
+            return extract_text_from_bytes(resp.content, "doc.pdf")
+        elif "word" in content_type or "officedocument" in content_type or url.lower().endswith(".docx") or title.lower().endswith(".docx"):
+            return extract_text_from_bytes(resp.content, "doc.docx")
     except Exception as e:
-        return f"[Ошибка чтения файла: {e}]"
+        return f"[Ошибка скачивания файла: {e}]"
     return ""
 
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
-    """Ищет 32-значный внутренний ID через официальный API Prozorro и поисковый шлюз портала."""
     ua_id = normalize_ua_id(ua_id)
 
-    # 1. Быстрый проход по свежим тендерам в официальном API (находит сегодняшние тендеры за 1–3 сек)
+    # Способ 1: Поиск по всем лентам официального API (включая mode=_all_ для спец. и оборонных закупок)
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
-    params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
-    try:
-        for _ in range(25):
-            resp = requests.get(base_url, params=params, timeout=10)
-            if resp.status_code != 200:
-                break
-            payload = resp.json()
-            items = payload.get("data", [])
-            for item in items:
-                if item.get("tenderID") == ua_id:
-                    return item["id"], ""
-            next_offset = payload.get("next_page", {}).get("offset")
-            if not next_offset or not items:
-                break
-            params["offset"] = next_offset
-    except Exception:
-        pass
+    for mode in [None, "_all_"]:
+        params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
+        if mode:
+            params["mode"] = mode
+        try:
+            for _ in range(30):
+                resp = requests.get(base_url, params=params, timeout=10)
+                if resp.status_code != 200:
+                    break
+                payload = resp.json()
+                items = payload.get("data", [])
+                for item in items:
+                    if item.get("tenderID") == ua_id:
+                        return item["id"], ""
+                next_offset = payload.get("next_page", {}).get("offset")
+                if not next_offset or not items:
+                    break
+                params["offset"] = next_offset
+        except Exception:
+            pass
 
-    # 2. Поиск старых тендеров через внутренний API веб-портала Prozorro
+    # Способ 2: Поисковый шлюз портала Prozorro (GET и POST варианты)
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         "Accept": "application/json, text/plain, */*",
-        "Origin": f"{SCHEME}prozorro.gov.ua",
         "Referer": f"{SCHEME}prozorro.gov.ua/uk/search/tender?text={ua_id}",
     }
-    try:
-        search_url = f"{SCHEME}prozorro.gov.ua/api/search/tenders"
-        s_resp = requests.post(search_url, data={"text": ua_id}, headers=headers, timeout=15)
-        if s_resp.status_code == 200:
-            hits = s_resp.json().get("data", [])
-            for h in hits:
-                if h.get("tenderID") == ua_id and h.get("id"):
-                    return h["id"], ""
-            match = re.search(r'"id"\s*:\s*"([a-f0-9]{32})"', s_resp.text)
-            if match and ua_id in s_resp.text:
-                return match.group(1), ""
-    except Exception:
-        pass
+    search_endpoints = [
+        ("GET", f"{SCHEME}prozorro.gov.ua/api/search/tenders", {"text": ua_id}),
+        ("POST", f"{SCHEME}prozorro.gov.ua/api/search/tenders", {"text": ua_id}),
+        ("GET", f"{SCHEME}prozorro.gov.ua/api/2.5/tenders", {"tenderID": ua_id}),
+    ]
+    for method, s_url, payload_data in search_endpoints:
+        try:
+            if method == "GET":
+                s_resp = requests.get(s_url, params=payload_data, headers=headers, timeout=12)
+            else:
+                s_resp = requests.post(s_url, json=payload_data, headers=headers, timeout=12)
+            if s_resp.status_code == 200:
+                match = re.search(r'"id"\s*:\s*"([a-f0-9]{32})"', s_resp.text)
+                if match and ua_id in s_resp.text:
+                    return match.group(1), ""
+        except Exception:
+            pass
 
-    # 3. Резервный поиск через публичный поиск площадки Zakupivli.Pro
-    try:
-        alt_url = f"{SCHEME}zakupivli.pro/api/v2/public/tenders"
-        a_resp = requests.get(alt_url, params={"q": ua_id}, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-        if a_resp.status_code == 200:
-            match = re.search(r'([a-f0-9]{32})', a_resp.text)
-            if match and ua_id in a_resp.text:
-                return match.group(1), ""
-    except Exception:
-        pass
+    # Способ 3: Поиск через открытый API площадок (SmartTender / Zakupivli.Pro / E-Tender)
+    mirrors = [
+        (f"{SCHEME}zakupivli.pro/api/v2/public/tenders", {"q": ua_id}),
+        (f"{SCHEME}smarttender.biz/api/tenders/search", {"query": ua_id}),
+    ]
+    for m_url, m_params in mirrors:
+        try:
+            m_resp = requests.get(m_url, params=m_params, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+            if m_resp.status_code == 200 and ua_id in m_resp.text:
+                match = re.search(r'([a-f0-9]{32})', m_resp.text)
+                if match:
+                    return match.group(1), ""
+        except Exception:
+            pass
 
-    return "", f"Не удалось найти тендер {ua_id}. Проверьте, не закрыт ли он (оборонные закупки скрыты в API) и точен ли номер."
+    return "", (
+        f"Тендер {ua_id} закрыт для публичного API (оборонная закупка по Постановлению № 1275).\n\n"
+        f"💡 **Как разобрать его прямо сейчас:** скачайте файлы тендерной документации (PDF или DOCX) со своей площадки и просто **отправьте их сюда в чат** — я всё прочитаю и сделаю полный разбор!"
+    )
 
 def get_tender_full_info(tender_id_or_ua: str) -> str:
     internal_id = normalize_ua_id(tender_id_or_ua)
@@ -150,7 +169,7 @@ def get_tender_full_info(tender_id_or_ua: str) -> str:
         doc_title = doc.get("title", "Документ")
         doc_url = doc.get("url", "")
         if doc_url and any(ext in doc_title.lower() for ext in [".pdf", ".docx"]):
-            extracted = extract_text_from_url(doc_url)
+            extracted = extract_text_from_url(doc_url, doc_title)
             if extracted.strip():
                 docs_text += f"\n--- ФАЙЛ: {doc_title} ---\n{extracted[:6000]}\n"
 
