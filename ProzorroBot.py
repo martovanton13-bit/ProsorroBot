@@ -64,13 +64,13 @@ async def cmd_start(message: types.Message):
     else:
         await message.answer("🔒 Это закрытый бот. Перейдите по пригласительной ссылке от владельца.")
 
-@dp.message(F.text.regexp(r"(prozorro\.gov\.ua|UA-\d{4}-\d{2}-\d{2}|[a-f0-9]{32})"))
+@dp.message(F.text.regexp(r"(?i)(prozorro\.gov\.ua|UA-\d{4}-\d{2}-\d{2}|[a-f0-9]{32})"))
 async def analyze_tender_link(message: types.Message):
     if message.from_user.id not in ALLOWED_USERS:
         await message.answer("🔒 У вас нет доступа. Перейдите по пригласительной ссылке.")
         return
 
-    match = re.search(r"(UA-\d{4}-\d{2}-\d{2}-\d+-[a-z0-9]+|[a-f0-9]{32})", message.text)
+    match = re.search(r"(?i)(UA-\d{4}-\d{2}-\d{2}-\d+-[a-zа-яё0-9]+|[a-f0-9]{32})", message.text)
     if not match:
         await message.reply("Не нашел ID тендера. Отправьте ссылку на тендер или его номер вида UA-2026-...")
         return
