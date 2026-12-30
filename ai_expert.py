@@ -1,3 +1,4 @@
+import datetime
 import io
 import os
 import re
@@ -67,15 +68,52 @@ def extract_text_from_url(url: str, title: str = "") -> str:
 
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
-
-    # Способ 1: Поиск по всем лентам официального API (включая mode=_all_ для спец. и оборонных закупок)
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
+
+    # Способ 1: Точный прыжок в API по дате из самого номера UA-YYYY-MM-DD-...
+    date_match = re.match(r"UA-(\d{4}-\d{2}-\d{2})-", ua_id, re.IGNORECASE)
+    if date_match:
+        date_str = date_match.group(1)
+        try:
+            dt = datetime.date.fromisoformat(date_str)
+            # Начинаем поиск с 00:00 дня публикации тендера и идем вперед (descending=0)
+            start_offset = f"{dt.isoformat()}T00:00:00+02:00"
+            for mode in [None, "_all_"]:
+                params = {
+                    "offset": start_offset,
+                    "descending": 0,
+                    "limit": 100,
+                    "opt_fields": "tenderID,dateModified"
+                }
+                if mode:
+                    params["mode"] = mode
+
+                for _ in range(40):  # до 4000 тендеров с момента старта дня (обычно находит на 1-5 странице)
+                    resp = requests.get(base_url, params=params, timeout=12)
+                    if resp.status_code != 200:
+                        break
+                    payload = resp.json()
+                    items = payload.get("data", [])
+                    for item in items:
+                        if item.get("tenderID") == ua_id:
+                            return item["id"], ""
+                    # Если ушли дальше чем на +2 дня от даты создания, останавливаемся
+                    if items and items[-1].get("dateModified", "")[:10] > (dt + datetime.timedelta(days=2)).isoformat():
+                        break
+                    next_offset = payload.get("next_page", {}).get("offset")
+                    if not next_offset or not items:
+                        break
+                    params["offset"] = next_offset
+        except Exception:
+            pass
+
+    # Способ 2: Поиск с конца ленты (для недавно измененных тендеров)
     for mode in [None, "_all_"]:
         params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
         if mode:
             params["mode"] = mode
         try:
-            for _ in range(30):
+            for _ in range(25):
                 resp = requests.get(base_url, params=params, timeout=10)
                 if resp.status_code != 200:
                     break
@@ -91,48 +129,10 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
         except Exception:
             pass
 
-    # Способ 2: Поисковый шлюз портала Prozorro (GET и POST варианты)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
-        "Referer": f"{SCHEME}prozorro.gov.ua/uk/search/tender?text={ua_id}",
-    }
-    search_endpoints = [
-        ("GET", f"{SCHEME}prozorro.gov.ua/api/search/tenders", {"text": ua_id}),
-        ("POST", f"{SCHEME}prozorro.gov.ua/api/search/tenders", {"text": ua_id}),
-        ("GET", f"{SCHEME}prozorro.gov.ua/api/2.5/tenders", {"tenderID": ua_id}),
-    ]
-    for method, s_url, payload_data in search_endpoints:
-        try:
-            if method == "GET":
-                s_resp = requests.get(s_url, params=payload_data, headers=headers, timeout=12)
-            else:
-                s_resp = requests.post(s_url, json=payload_data, headers=headers, timeout=12)
-            if s_resp.status_code == 200:
-                match = re.search(r'"id"\s*:\s*"([a-f0-9]{32})"', s_resp.text)
-                if match and ua_id in s_resp.text:
-                    return match.group(1), ""
-        except Exception:
-            pass
-
-    # Способ 3: Поиск через открытый API площадок (SmartTender / Zakupivli.Pro / E-Tender)
-    mirrors = [
-        (f"{SCHEME}zakupivli.pro/api/v2/public/tenders", {"q": ua_id}),
-        (f"{SCHEME}smarttender.biz/api/tenders/search", {"query": ua_id}),
-    ]
-    for m_url, m_params in mirrors:
-        try:
-            m_resp = requests.get(m_url, params=m_params, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-            if m_resp.status_code == 200 and ua_id in m_resp.text:
-                match = re.search(r'([a-f0-9]{32})', m_resp.text)
-                if match:
-                    return match.group(1), ""
-        except Exception:
-            pass
-
     return "", (
-        f"Тендер {ua_id} закрыт для публичного API (оборонная закупка по Постановлению № 1275).\n\n"
-        f"💡 **Как разобрать его прямо сейчас:** скачайте файлы тендерной документации (PDF или DOCX) со своей площадки и просто **отправьте их сюда в чат** — я всё прочитаю и сделаю полный разбор!"
+        f"Не удалось найти тендер {ua_id} в открытом API Prozorro.\n\n"
+        f"💡 **Если это закрытая закупка (Постанова № 1275) или сайт площадки временно не отдает ID:** "
+        f"просто скачайте файлы тендерной документации (PDF или DOCX) со страницы тендера и **отправьте их сюда в чат** — я прочитаю их и сделаю полный разбор!"
     )
 
 def get_tender_full_info(tender_id_or_ua: str) -> str:
