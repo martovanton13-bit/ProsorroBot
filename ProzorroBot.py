@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import os
 import re
@@ -6,7 +7,7 @@ import requests
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
-from ai_expert import get_tender_full_info, ask_ai, SCHEME, API_HOST
+from ai_expert import get_tender_full_info, ask_ai, extract_text_from_bytes, SCHEME, API_HOST
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 INVITE_CODE = os.getenv("INVITE_CODE", "vip2026")
@@ -58,11 +59,45 @@ async def cmd_start(message: types.Message):
         await message.answer(
             "✅ Доступ открыт! Вы подписаны на рассылку свежих тендеров Prozorro.\n\n"
             "• Я автоматически присылаю сюда новые тендеры по генераторам и аккумуляторам.\n"
-            "• Скиньте мне ссылку на тендер или его номер (например, UA-2026-12-25-002320-a) — я прочитаю документацию по Постановлению №1178, посчитаю маржу, найду поставщиков и дам план действий.\n\n"
+            "• Отправьте мне **ссылку на конкретный тендер** или его номер (`UA-2026-...`) — я прочитаю документацию по Постановлению №1178, посчитаю маржу и найду поставщиков.\n"
+            "• Если закупка оборонная (закрытая) — просто **скиньте мне PDF или Word-файл** тендерной документации прямо в чат, и я разберу его!\n\n"
             f"🔗 Ссылка для сестры / команды:\n{invite_link}"
         )
     else:
         await message.answer("🔒 Это закрытый бот. Перейдите по пригласительной ссылке от владельца.")
+
+@dp.message(F.document)
+async def analyze_uploaded_doc(message: types.Message):
+    if message.from_user.id not in ALLOWED_USERS:
+        await message.answer("🔒 У вас нет доступа. Перейдите по пригласительной ссылке.")
+        return
+
+    doc = message.document
+    fname = doc.file_name or ""
+    if not fname.lower().endswith((".pdf", ".docx")):
+        await message.reply("⚠️ Пока я умею читать только файлы формата **.pdf** и **.docx**. Скиньте документацию в одном из этих форматов.")
+        return
+
+    wait_msg = await message.reply(f"📄 Скачиваю и читаю файл **{fname}**, проверяю по Постановлению №1178 и ищу поставщиков...")
+    buf = io.BytesIO()
+    await bot.download(doc, destination=buf)
+    text = await asyncio.to_thread(extract_text_from_bytes, buf.getvalue(), fname)
+
+    if not text.strip():
+        await wait_msg.edit_text("❌ Не удалось извлечь текст из файла (возможно, это скан в виде картинки).")
+        return
+
+    caption = message.caption or ""
+    analysis = await ask_ai(
+        f"Пользователь загрузил файл тендерной документации вручную (вероятно, закупка закрытая/оборонная).\n"
+        f"Комментарий пользователя: {caption}\n"
+        f"Имя файла: {fname}\n\n"
+        f"ТЕКСТ ДОКУМЕНТА:\n{text[:18000]}"
+    )
+
+    await wait_msg.delete()
+    for i in range(0, len(analysis), 4000):
+        await message.answer(analysis[i:i+4000])
 
 @dp.message(F.text.regexp(r"(?i)(prozorro\.gov\.ua|UA-\d{4}-\d{2}-\d{2}|[a-f0-9]{32})"))
 async def analyze_tender_link(message: types.Message):
@@ -70,9 +105,16 @@ async def analyze_tender_link(message: types.Message):
         await message.answer("🔒 У вас нет доступа. Перейдите по пригласительной ссылке.")
         return
 
+    if "/search/" in message.text:
+        await message.reply(
+            "⚠️ Вы отправили ссылку на **страницу поиска** (список тендеров).\n\n"
+            "Нажмите на любой конкретный заказ из списка — чтобы в ссылке появилось `/tender/UA-2026-...` — и отправьте её мне."
+        )
+        return
+
     match = re.search(r"(?i)(UA-\d{4}-\d{2}-\d{2}-\d+-[a-zа-яё0-9]+|[a-f0-9]{32})", message.text)
     if not match:
-        await message.reply("Не нашел ID тендера. Отправьте ссылку на тендер или его номер вида UA-2026-...")
+        await message.reply("Не нашел ID тендера. Откройте конкретный заказ на Prozorro и отправьте ссылку вида `https://prozorro.gov.ua...`")
         return
 
     tender_id = match.group(1)
