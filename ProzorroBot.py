@@ -16,23 +16,19 @@ DEFAULT_MIN_BUDGET = int(os.getenv("MIN_BUDGET", "30000"))
 ADMIN_ID = os.getenv("ADMIN_ID", "")
 GROUP_ID = os.getenv("GROUP_ID", "")
 
-# Твои целевые сферы (энергетика, резервное питание, электрооборудование)
 DEFAULT_KEYWORDS = (
     "генератор", "акумулятор", "акб", "зарядна станція",
     "дбж", "джерело безперебійного", "інвертор", "батарея",
     "сонячна панель", "стабілізатор напруги", "електростанція"
 )
-# Целевые коды ДК 021:2015: 3112 (генераторы), 314 (аккумуляторы/батареи), 3115 (инверторы/ИБП)
 CPV_PREFIXES = ("3112", "314", "3115")
 
-# Жёсткий стоп-лист: еда, продукты, медицина, одежда, стройка, уборка и т.д.
 STOP_WORDS = (
     "продукт", "харчуван", "м'ясо", "мясо", "молоко", "хліб", "овочі", "фрукти",
     "крупа", "цукор", "борошно", "олія", "сир", "масло", "риба", "яйця", "ковбас",
     "напої", "вода питна", "кейтеринг", "їдальн", "медикамент", "лікарськ", "препарат",
     "одяг", "взуття", "папір", "канцеляр", "прибиран", "ремонт доріг", "бензин", "дизпаливо"
 )
-# Запрещённые пищевые и медицинские разделы ДК
 STOP_CPV_PREFIXES = ("03", "15", "18", "33", "55", "85", "90")
 
 STATUS_LABELS = {
@@ -75,9 +71,7 @@ def save_users(users: set):
         print(f"Ошибка сохранения: {e}")
 
 ALLOWED_USERS = load_users()
-
 def parse_scan_params(raw_text: str) -> dict:
-    """Разбирает запрос вида '/scan генератор цена 30000 до 60000'."""
     text = re.sub(r"^/(scan|skan)(@\w+)?", "", raw_text, flags=re.IGNORECASE).strip()
     if not text:
         return dict(SEARCH_FILTER)
@@ -125,7 +119,6 @@ def is_tender_relevant(t: dict, flt: dict = None) -> bool:
         return False
 
     title = t.get("title", "").lower()
-    # Мгновенный отсев еды и непрофильных закупок по названию
     if any(sw in title for sw in STOP_WORDS):
         return False
 
@@ -167,8 +160,6 @@ def format_tender_card(t: dict) -> str:
         f"🔗 Ссылка: {link}\n\n"
         f"Киньте ссылку или архив ТД сюда для разбора."
     )
-
-
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
     user_id = message.from_user.id
@@ -184,7 +175,7 @@ async def cmd_start(message: types.Message):
         invite_link = f"{SCHEME}t.me/{bot_info.username}?start={INVITE_CODE}"
 
         await message.answer(
-            "✅ Доступ открыт! Авто-мониторинг Prozorro активен (только твои сферы: генераторы, АКБ, ИБП, инверторы; еда и прочее исключены).\n\n"
+            "✅ Доступ открыт! Авто-мониторинг Prozorro активен (только энергетика, генераторы, АКБ, ДБЖ, инверторы; еда и прочее исключены).\n\n"
             "• Поиск с фильтрами в чате:\n"
             "  /scan цена 30000 до 60000\n"
             "  /scan генератор 50000 до 200000\n"
@@ -213,7 +204,7 @@ async def cmd_scan(message: types.Message):
     wait_msg = await message.reply(
         f"🔎 Ищу профильные тендеры (Подання пропозицій / Період уточнень)...\n"
         f"💰 Бюджет: {price_info}\n"
-        f"🏷 Сфера: {kw_info} (еда/непрофильное исключено)"
+        f"🏷 Сфера: {kw_info}"
     )
 
     url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
@@ -221,7 +212,7 @@ async def cmd_scan(message: types.Message):
     found = 0
     seen_in_scan = set()
 
-    for _ in range(25):  # Просматриваем до 2500 последних обновлений (~5 сек)
+    for _ in range(25):
         resp = await asyncio.to_thread(requests.get, url, params=params, timeout=20)
         if resp.status_code != 200:
             break
@@ -281,7 +272,6 @@ async def analyze_uploaded_doc(message: types.Message):
     clean_text = analysis.replace("**", "")
     for i in range(0, len(clean_text), 4000):
         await message.answer(clean_text[i:i+4000])
-
 @dp.message(F.text.regexp(r"(?i)(prozorro\.gov\.ua|UA-\d{4}-\d{2}-\d{2}|[a-f0-9]{32})"))
 async def analyze_tender_link(message: types.Message):
     if message.from_user.id not in ALLOWED_USERS:
@@ -414,3 +404,4 @@ async def main():
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
+    asyncio.run(main())
