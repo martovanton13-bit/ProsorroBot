@@ -59,47 +59,62 @@ def extract_text_from_url(url: str) -> str:
     return ""
 
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
-    """Мгновенно получает 32-значный внутренний ID тендера со страницы Prozorro."""
+    """Ищет 32-значный внутренний ID через официальный API Prozorro и поисковый шлюз портала."""
     ua_id = normalize_ua_id(ua_id)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "uk-UA,uk;q=0.9,en;q=0.8",
-    }
 
-    # 1. Прямой запрос на веб-страницу тендера Prozorro (работает для любых тендеров: новых и архивных)
-    page_url = f"{SCHEME}prozorro.gov.ua/uk/tender/{ua_id}"
+    # 1. Быстрый проход по свежим тендерам в официальном API (находит сегодняшние тендеры за 1–3 сек)
+    base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
+    params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
     try:
-        resp = requests.get(page_url, headers=headers, timeout=15)
-        if resp.status_code == 404:
-            return "", f"Тендер {ua_id} не существует на портале Prozorro (проверьте правильность номера)."
-        if resp.status_code == 200:
-            # Ищем 32-значный hex ID рядом с полями id или ссылкой на API
-            patterns = [
-                r'"id"\s*:\s*"([a-f0-9]{32})"',
-                r'/tenders/([a-f0-9]{32})',
-                r'"tender_id"\s*:\s*"([a-f0-9]{32})"',
-            ]
-            for pattern in patterns:
-                match = re.search(pattern, resp.text)
-                if match:
-                    return match.group(1), ""
-    except Exception as e:
-        return "", f"Ошибка при обращении к порталу Prozorro: {e}"
+        for _ in range(25):
+            resp = requests.get(base_url, params=params, timeout=10)
+            if resp.status_code != 200:
+                break
+            payload = resp.json()
+            items = payload.get("data", [])
+            for item in items:
+                if item.get("tenderID") == ua_id:
+                    return item["id"], ""
+            next_offset = payload.get("next_page", {}).get("offset")
+            if not next_offset or not items:
+                break
+            params["offset"] = next_offset
+    except Exception:
+        pass
 
-    # 2. Резервный вариант: поиск через внутренний поисковый API веб-портала Prozorro
+    # 2. Поиск старых тендеров через внутренний API веб-портала Prozorro
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Origin": f"{SCHEME}prozorro.gov.ua",
+        "Referer": f"{SCHEME}prozorro.gov.ua/uk/search/tender?text={ua_id}",
+    }
     try:
         search_url = f"{SCHEME}prozorro.gov.ua/api/search/tenders"
-        s_resp = requests.post(search_url, json={"query": ua_id}, headers=headers, timeout=15)
+        s_resp = requests.post(search_url, data={"text": ua_id}, headers=headers, timeout=15)
         if s_resp.status_code == 200:
             hits = s_resp.json().get("data", [])
             for h in hits:
                 if h.get("tenderID") == ua_id and h.get("id"):
                     return h["id"], ""
+            match = re.search(r'"id"\s*:\s*"([a-f0-9]{32})"', s_resp.text)
+            if match and ua_id in s_resp.text:
+                return match.group(1), ""
     except Exception:
         pass
 
-    return "", f"Не удалось определить внутренний ID для тендера {ua_id}. Убедитесь, что ссылка ведёт на реальную закупку."
+    # 3. Резервный поиск через публичный поиск площадки Zakupivli.Pro
+    try:
+        alt_url = f"{SCHEME}zakupivli.pro/api/v2/public/tenders"
+        a_resp = requests.get(alt_url, params={"q": ua_id}, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        if a_resp.status_code == 200:
+            match = re.search(r'([a-f0-9]{32})', a_resp.text)
+            if match and ua_id in a_resp.text:
+                return match.group(1), ""
+    except Exception:
+        pass
+
+    return "", f"Не удалось найти тендер {ua_id}. Проверьте, не закрыт ли он (оборонные закупки скрыты в API) и точен ли номер."
 
 def get_tender_full_info(tender_id_or_ua: str) -> str:
     internal_id = normalize_ua_id(tender_id_or_ua)
