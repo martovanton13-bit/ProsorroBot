@@ -55,18 +55,26 @@ def extract_text_from_url(url: str) -> str:
     return ""
 
 def resolve_internal_id(ua_id: str) -> str:
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    page_url = f"{SCHEME}{PROZORRO_WEB}/uk/tender/{ua_id}"
-    try:
-        resp = requests.get(page_url, headers=headers, timeout=15)
-        if resp.status_code == 200:
-            match = re.search(r'"id"\s*:\s*"([a-f0-9]{32})"', resp.text)
-            if match:
-                return match.group(1)
-    except Exception:
-        pass
-
     url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
+    # Вытаскиваем дату создания из номера UA-YYYY-MM-DD-... и прыгаем сразу в этот день!
+    date_match = re.search(r"UA-(\d{4}-\d{2}-\d{2})", ua_id)
+    if date_match:
+        start_offset = f"{date_match.group(1)}T00:00:00+02:00"
+        params = {"limit": 100, "opt_fields": "tenderID", "offset": start_offset}
+        for _ in range(30):
+            resp = requests.get(url, params=params, timeout=15)
+            if resp.status_code != 200:
+                break
+            payload = resp.json()
+            for item in payload.get("data", []):
+                if item.get("tenderID") == ua_id:
+                    return item["id"]
+            next_offset = payload.get("next_page", {}).get("offset")
+            if not next_offset or not payload.get("data"):
+                break
+            params["offset"] = next_offset
+
+    # Запасной поиск с конца ленты
     params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
     for _ in range(15):
         resp = requests.get(url, params=params, timeout=15)
