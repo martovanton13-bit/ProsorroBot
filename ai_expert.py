@@ -21,20 +21,18 @@ SCHEME = "https://"
 API_HOST = "public-api.prozorro.gov.ua"
 
 SYSTEM_PROMPT = """
-Ти — тендерний експерт, юрист із публічних закупівель України (ЗУ «Про публічні закупівлі», Постанова КМУ № 1178) та комерційний аналітик.
+Ти — досвідчений тендерний фахівець та юрист із публічних закупівель України (ЗУ «Про публічні закупівлі», Постанова КМУ № 1178).
 
-СУВОРІ ПРАВИЛА ВІДПОВІДІ:
-1. Пиши МАКСИМАЛЬНО КОРОТКО, по суті, без води та вступів. Весь звіт має вміститися в 1 коротке повідомлення (до 1500–2000 символів).
-2. Аналізуй ВИКЛЮЧНО той товар/послугу, який вказаний у наданих документах чи тендері. КАТЕГОРИЧНО ЗАБОРОНЕНО вигадувати або додавати товари, яких немає в тексті (наприклад, не пиши про генератори, якщо в тендері купують лише акумулятори чи кабелі).
-3. Відповідай мовою запиту користувача (українською або російською).
+ЗАВДАННЯ: Користувач скинув тендер або документацію. Прочитай усе та видай МАКСИМАЛЬНО КОРОТКУ, зрозумілу шпаргалку без води (до 1800 символів), мовою запиту користувача.
+Аналізуй ТІЛЬКИ те, що реально написано в тендері (нічого не вигадуй).
 
-СТРУКТУРА ВІДПОВІДІ (тільки ці 5 коротких блоків):
+СТРУКТУРА ВІДПОВІДІ:
 
-1. 📦 **Що купують та бюджет:** Точна назва товару, кількість, очікувана ціна за одиницю та загальна (з ПДВ/без), дедлайн. (Якщо в переданому файлі лише проєкт договору без специфікації — прямо напиши: «У файлі немає специфікації/ціни, потрібен файл ТД/Додаток з технічними вимогами»).
-2. 💰 **Вигода (ціна +-):** Орієнтовна ринкова ціна в Україні на цей товар × кількість. Короткий вердикт: вигідно / на межі / збитково.
-3. ⚖️ **Юридичні нюанси (Постанова 1178):** Тільки реальні ризики з тексту (строк поставки, умови оплати/відстрочка, штрафи, специфічні довідки, дискримінаційні вимоги). 3–4 короткі тези.
-4. 📞 **Постачальники в Україні (3–5 шт.):** Назва компанії — сайт — номер телефону (тільки під конкретний товар із закупівлі).
-5. 🚀 **Що робити далі:** 3 короткі конкретні кроки для менеджера.
+1. 📦 **Суть та гроші:** Що купують, кількість, бюджет (з ПДВ/без), кінцевий строк подання та строк поставки.
+2. 💰 **Ціна та вигода (+-):** Орієнтовна ринкова ціна цього товару в Україні × кількість. Коротко: чи нормальний бюджет і чи є сенс заходити.
+3. 📄 **Що по документах (Постанова №1178):** Чіткий список, що саме вимагає замовник від учасника (які довідки, сертифікати, аналогічні договори, забезпечення пропозиції/договору, локалізація тощо).
+4. ⚠️ **Підводні камені:** Умови оплати (відстрочка/післяплата), жорсткі штрафи або дискримінаційні вимоги під «свого» постачальника (якщо є).
+5. 🚀 **Що робити далі (1-2-3):** Конкретний покроковий план дій прямо зараз.
 """
 
 def normalize_ua_id(raw_id: str) -> str:
@@ -47,7 +45,7 @@ def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
         fname = filename.lower()
         if fname.endswith(".pdf"):
             reader = pypdf.PdfReader(data)
-            return "\n".join([page.extract_text() or "" for page in reader.pages[:20]])
+            return "\n".join([page.extract_text() or "" for page in reader.pages[:25]])
         elif fname.endswith(".docx"):
             doc = docx.Document(data)
             parts = [p.text for p in doc.paragraphs if p.text.strip()]
@@ -56,16 +54,16 @@ def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
                     parts.append(" | ".join([c.text.strip() for c in row.cells if c.text.strip()]))
             return "\n".join(parts)
         elif fname.endswith(".zip"):
-            extracted_all = []
+            out = []
             with zipfile.ZipFile(data) as zf:
                 for zname in zf.namelist():
                     if zname.lower().endswith((".pdf", ".docx")) and not zname.startswith("__MACOSX"):
-                        inner_text = extract_text_from_bytes(zf.read(zname), zname)
-                        if inner_text.strip():
-                            extracted_all.append(f"\n=== ФАЙЛ ИЗ АРХИВА: {zname} ===\n{inner_text[:6000]}")
-            return "\n".join(extracted_all)
+                        txt = extract_text_from_bytes(zf.read(zname), zname)
+                        if txt.strip():
+                            out.append(f"\n=== {zname} ===\n{txt[:7000]}")
+            return "\n".join(out)
     except Exception as e:
-        return f"[Ошибка чтения файла {filename}: {e}]"
+        return f"[Помилка читання {filename}: {e}]"
     return ""
 
 def extract_text_from_url(url: str, title: str = "") -> str:
@@ -73,67 +71,78 @@ def extract_text_from_url(url: str, title: str = "") -> str:
         resp = requests.get(url, timeout=20)
         if resp.status_code != 200:
             return ""
-        content_type = resp.headers.get("Content-Type", "").lower()
-        if "pdf" in content_type or url.lower().endswith(".pdf") or title.lower().endswith(".pdf"):
-            return extract_text_from_bytes(resp.content, "doc.pdf")
-        elif "word" in content_type or "officedocument" in content_type or url.lower().endswith(".docx") or title.lower().endswith(".docx"):
-            return extract_text_from_bytes(resp.content, "doc.docx")
-    except Exception as e:
-        return f"[Ошибка скачивания файла: {e}]"
+        ct = resp.headers.get("Content-Type", "").lower()
+        t_low = (title or url).lower()
+        if "pdf" in ct or t_low.endswith(".pdf"):
+            return extract_text_from_bytes(resp.content, "file.pdf")
+        if "word" in ct or "officedocument" in ct or t_low.endswith(".docx"):
+            return extract_text_from_bytes(resp.content, "file.docx")
+        if "zip" in ct or t_low.endswith(".zip"):
+            return extract_text_from_bytes(resp.content, "file.zip")
+    except Exception:
+        pass
     return ""
 
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
-    debug_log = []
 
+    # 1. Поисковый шлюз портала Prozorro (находит тендер любой давности)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Origin": f"{SCHEME}prozorro.gov.ua",
+        "Referer": f"{SCHEME}prozorro.gov.ua/uk/search/tender",
+    }
+    for url, payload in (
+        (f"{SCHEME}prozorro.gov.ua/api/search/tenders", {"text": ua_id}),
+        (f"{SCHEME}prozorro.gov.ua/api/search/tenders", {"query": ua_id}),
+    ):
+        try:
+            r = requests.post(url, json=payload, headers=headers, timeout=12)
+            if r.status_code == 200 and ua_id in r.text:
+                m = re.search(r'"id"\s*:\s*"([a-f0-9]{32})"', r.text)
+                if m:
+                    return m.group(1), ""
+        except Exception:
+            pass
+
+    # 2. Публичный поиск площадок (Zakupivli.Pro / Clarity)
+    mirrors = (
+        (f"{SCHEME}zakupivli.pro/api/v2/public/tenders", {"q": ua_id}),
+        (f"{SCHEME}clarity-project.info/api/tender.search", {"q": ua_id}),
+    )
+    for m_url, m_params in mirrors:
+        try:
+            mr = requests.get(m_url, params=m_params, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+            if mr.status_code == 200 and ua_id in mr.text:
+                m = re.search(r'([a-f0-9]{32})', mr.text)
+                if m:
+                    return m.group(1), ""
+        except Exception:
+            pass
+
+    # 3. Быстрый проход по свежим обновлениям официального API
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
     params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
-    checked = 0
     try:
-        for _ in range(100):
-            resp = requests.get(base_url, params=params, timeout=12)
+        for _ in range(50):
+            resp = requests.get(base_url, params=params, timeout=10)
             if resp.status_code != 200:
-                debug_log.append(f"API HTTP {resp.status_code}")
                 break
-            payload = resp.json()
-            items = payload.get("data", [])
-            checked += len(items)
-            for item in items:
+            data = resp.json()
+            for item in (data.get("data") or list()):
                 if item.get("tenderID") == ua_id:
                     return item["id"], ""
-            next_offset = payload.get("next_page", {}).get("offset")
-            if not next_offset or not items:
+            nxt = data.get("next_page", {}).get("offset")
+            if not nxt:
                 break
-            params["offset"] = next_offset
-        debug_log.append(f"проверено {checked} записей")
-    except Exception as e:
-        debug_log.append(f"сбой API: {e}")
+            params["offset"] = nxt
+    except Exception:
+        pass
 
-    try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Accept": "application/json",
-            "Origin": f"{SCHEME}prozorro.gov.ua",
-            "Referer": f"{SCHEME}prozorro.gov.ua/uk/search/tender",
-        }
-        r = requests.post(
-            f"{SCHEME}prozorro.gov.ua/api/search/tenders",
-            json={"text": ua_id},
-            headers=headers,
-            timeout=12
-        )
-        debug_log.append(f"Search HTTP {r.status_code}")
-        if r.status_code == 200:
-            m = re.search(r'"id"\s*:\s*"([a-f0-9]{32})"', r.text)
-            if m and ua_id in r.text:
-                return m.group(1), ""
-    except Exception as e:
-        debug_log.append(f"сбой Search: {e}")
-
-    diag = " | ".join(debug_log)
     return "", (
-        f"Тендер {ua_id} не найден ({diag}).\n\n"
-        f"📦 Скиньте сюда **.zip архив** с Prozorro или отдельные файлы **.pdf / .docx** — я всё распакую и разберу!"
+        f"Не удалось автоматически забрать {ua_id} из API (возможно, закупка закрытая по Постановлению №1275).\n"
+        f"Скачайте со страницы тендера архив или файлы (.pdf / .docx) и киньте прямо сюда в чат — я всё прочитаю!"
     )
 
 def get_tender_full_info(tender_id_or_ua: str) -> str:
@@ -145,45 +154,34 @@ def get_tender_full_info(tender_id_or_ua: str) -> str:
 
     resp = requests.get(f"{SCHEME}{API_HOST}/api/2.5/tenders/{internal_id}", timeout=15)
     if resp.status_code != 200:
-        return f"ОШИБКА API: Не удалось открыть карточку {internal_id} (HTTP {resp.status_code})"
+        return f"ОШИБКА API: Не удалось открыть тендер (HTTP {resp.status_code})"
 
     data = resp.json().get("data", {})
-    title = data.get("title", "Без названия")
-    desc = data.get("description", "")
-    value = data.get("value", {})
-    amount = value.get("amount", 0)
-    currency = value.get("currency", "UAH")
-    vat = "с НДС" if value.get("valueAddedTaxIncluded") else "без НДС"
-    procuring_entity = data.get("procuringEntity", {}).get("name", "Неизвестный заказчик")
-    tender_period = data.get("tenderPeriod", {}).get("endDate", "Не указано")
-    method = data.get("procurementMethodType", "")
+    val = data.get("value", {})
+    vat = "з ПДВ" if val.get("valueAddedTaxIncluded") else "без ПДВ"
 
     items_text = ""
-    for idx, item in enumerate(data.get("items", []), 1):
-        i_desc = item.get("description", "")
-        i_qty = item.get("quantity", "")
-        i_unit = item.get("unit", {}).get("name", "")
-        items_text += f"{idx}. {i_desc} — {i_qty} {i_unit}\n"
+    for idx, i in enumerate(data.get("items") or list(), 1):
+        items_text += f"{idx}. {i.get('description', '')} — {i.get('quantity', '')} {i.get('unit', {}).get('name', '')}\n"
 
     docs_text = ""
-    for doc in data.get("documents", [])[:6]:
-        doc_title = doc.get("title", "Документ")
-        doc_url = doc.get("url", "")
-        if doc_url and any(ext in doc_title.lower() for ext in [".pdf", ".docx"]):
-            extracted = extract_text_from_url(doc_url, doc_title)
+    for doc in (data.get("documents") or list())[:8]:
+        d_title = doc.get("title", "Документ")
+        d_url = doc.get("url", "")
+        if d_url:
+            extracted = extract_text_from_url(d_url, d_title)
             if extracted.strip():
-                docs_text += f"\n--- ФАЙЛ: {doc_title} ---\n{extracted[:6000]}\n"
+                docs_text += f"\n--- ДОКУМЕНТ: {d_title} ---\n{extracted[:6500]}\n"
 
     return (
-        f"ID тендера: {data.get('tenderID')}\n"
-        f"Заказчик: {procuring_entity}\n"
-        f"Тип процедуры: {method}\n"
-        f"Название: {title}\n"
-        f"Описание: {desc}\n"
-        f"Бюджет: {amount} {currency} ({vat})\n"
-        f"Срок подачи предложений до: {tender_period}\n\n"
-        f"ПОЗИЦИИ ЗАКУПКИ:\n{items_text}\n"
-        f"ВЫДЕРЖКИ ИЗ ДОКУМЕНТАЦИИ:\n{docs_text[:18000]}"
+        f"Номер: {data.get('tenderID')}\n"
+        f"Замовник: {data.get('procuringEntity', {}).get('name', 'Невідомо')}\n"
+        f"Назва: {data.get('title', 'Без назви')}\n"
+        f"Опис: {data.get('description', '')}\n"
+        f"Бюджет: {val.get('amount', 0)} {val.get('currency', 'UAH')} ({vat})\n"
+        f"Подання пропозицій до: {data.get('tenderPeriod', {}).get('endDate', 'Не вказано')}\n\n"
+        f"ПОЗИЦІЇ ЗАКУПІВЛІ:\n{items_text}\n"
+        f"ТЕНДЕРНА ДОКУМЕНТАЦІЯ:\n{docs_text[:20000]}"
     )
 
 async def ask_ai(prompt: str) -> str:
@@ -197,10 +195,10 @@ async def ask_ai(prompt: str) -> str:
                 ],
                 model=model,
                 temperature=0.2,
-                max_tokens=1500,
+                max_tokens=1600,
             )
             return chat_completion.choices[0].message.content
         except Exception as e:
             last_err = str(e)
             continue
-    return f"Ошибка Groq API: {last_err}"
+    return f"Ошибка нейросети: {last_err}"
