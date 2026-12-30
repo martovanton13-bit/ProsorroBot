@@ -54,9 +54,9 @@ async def cmd_start(message: types.Message):
         invite_link = f"{SCHEME}t.me/{bot_info.username}?start={INVITE_CODE}"
         await message.answer(
             "✅ Бот готов к работе!\n\n"
-            "• Скиньте мне ссылку на тендер с Prozorro (или его номер UA-2026-...) — я прочитаю всю документацию и коротко распишу: суть, бюджет, что нужно по документам (Постанова №1178), риски и что делать дальше.\n"
+            "• Скиньте мне любую ссылку на тендер (Prozorro, SmartTender, Zakupivli.Pro и др.) или его номер UA-2026-... — я прочитаю всю документацию и коротко распишу: суть, бюджет, что нужно по документам (Постанова №1178), риски и план действий.\n"
             "• Если тендер закрытый — просто перешлите сюда .zip архив или .pdf/.docx файлы документации.\n"
-            "• После разбора можете написать свою закупочную цену — я сразу посчитаю выгоду!\n\n"
+            "• После разбора напишите свою закупочную цену — я сразу посчитаю выгоду!\n\n"
             f"🔗 Пригласительная ссылка для команды:\n{invite_link}"
         )
     else:
@@ -85,19 +85,18 @@ async def analyze_uploaded_doc(message: types.Message):
     for i in range(0, len(clean), 4000):
         await message.answer(clean[i:i+4000])
 
-@dp.message(F.text.regexp(r"(?i)(prozorro\.gov\.ua|UA-\d{4}-\d{2}-\d{2}|[a-f0-9]{32})"))
+@dp.message(F.text.regexp(r"(?i)(https?://|UA-\d{4}-\d{2}-\d{2}|[a-f0-9]{32})"))
 async def analyze_tender_link(message: types.Message):
     if message.from_user.id not in ALLOWED_USERS:
         return
     if "/search/" in message.text:
-        await message.reply("⚠️ Это ссылка на список поиска. Откройте конкретный тендер (/tender/UA-2026-...) и киньте ссылку сюда.")
+        await message.reply("⚠️ Это ссылка на список поиска. Откройте конкретный тендер и киньте ссылку сюда.")
         return
-    match = re.search(r"(?i)(UA-\d{4}-\d{2}-\d{2}-\d+-[a-zа-яё0-9]+|[a-f0-9]{32})", message.text)
-    if not match:
-        await message.reply("Не увидел номер тендера. Киньте ссылку вида https://prozorro.gov.ua...")
+    url_match = re.search(r"(https?://\S+|UA-\d{4}-\d{2}-\d{2}-\d+-[a-zа-яё0-9]+|[a-f0-9]{32})", message.text, re.IGNORECASE)
+    if not url_match:
         return
-    wait_msg = await message.reply("⏳ Открываю тендер, читаю прикреплённую документацию и готовлю разбор...")
-    ctx = await asyncio.to_thread(get_tender_full_info, match.group(1))
+    wait_msg = await message.reply("⏳ Открываю тендер по ссылке, читаю документацию и готовлю разбор...")
+    ctx = await asyncio.to_thread(get_tender_full_info, url_match.group(1))
     if not ctx or ctx.startswith("ОШИБКА"):
         await wait_msg.edit_text(f"❌ {ctx}")
         return
