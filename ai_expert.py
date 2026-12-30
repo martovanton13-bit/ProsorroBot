@@ -1,3 +1,4 @@
+import concurrent.futures
 import io
 import os
 import re
@@ -13,7 +14,6 @@ PRIMARY_MODEL = "compound-beta"
 FALLBACK_MODEL = "llama-3.3-70b-versatile"
 
 SCHEME = "https://"
-PROZORRO_WEB = "prozorro.gov.ua"
 API_HOST = "public.api.openprocurement.org"
 
 SYSTEM_PROMPT = """
@@ -54,52 +54,40 @@ def extract_text_from_url(url: str) -> str:
         return f"[Ошибка чтения файла: {e}]"
     return ""
 
-def resolve_internal_id(ua_id: str) -> str:
-    url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
-    # Вытаскиваем дату создания из номера UA-YYYY-MM-DD-... и прыгаем сразу в этот день!
-    date_match = re.search(r"UA-(\d{4}-\d{2}-\d{2})", ua_id)
-    if date_match:
-        start_offset = f"{date_match.group(1)}T00:00:00+02:00"
-        params = {"limit": 100, "opt_fields": "tenderID", "offset": start_offset}
-        for _ in range(30):
-            resp = requests.get(url, params=params, timeout=15)
+def find_uuid_via_official_api(ua_id: str) -> tuple[str, str]:
+    """Ищет 32-значный UUID в официальном потоке API Prozorro (быстрый проход по свежим тендерам)."""
+    base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
+    params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
+    checked = 0
+    try:
+        for _ in range(60):  # проверяем до 6 000 последних измененных тендеров (~10–15 секунд)
+            resp = requests.get(base_url, params=params, timeout=15)
             if resp.status_code != 200:
-                break
+                return "", f"API Prozorro вернул статус {resp.status_code}"
             payload = resp.json()
-            for item in payload.get("data", []):
+            items = payload.get("data", [])
+            checked += len(items)
+            for item in items:
                 if item.get("tenderID") == ua_id:
-                    return item["id"]
+                    return item["id"], ""
             next_offset = payload.get("next_page", {}).get("offset")
-            if not next_offset or not payload.get("data"):
+            if not next_offset or not items:
                 break
             params["offset"] = next_offset
-
-    # Запасной поиск с конца ленты
-    params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
-    for _ in range(15):
-        resp = requests.get(url, params=params, timeout=15)
-        if resp.status_code != 200:
-            break
-        payload = resp.json()
-        for item in payload.get("data", []):
-            if item.get("tenderID") == ua_id:
-                return item["id"]
-        next_offset = payload.get("next_page", {}).get("offset")
-        if not next_offset:
-            break
-        params["offset"] = next_offset
-    return ""
+        return "", f"Тендер {ua_id} не найден среди последних {checked} обновлений (возможно, он старый и не менялся)."
+    except Exception as e:
+        return "", f"Сетевая ошибка API: {e}"
 
 def get_tender_full_info(tender_id_or_ua: str) -> str:
     internal_id = tender_id_or_ua
     if tender_id_or_ua.startswith("UA-"):
-        internal_id = resolve_internal_id(tender_id_or_ua)
+        internal_id, err = find_uuid_via_official_api(tender_id_or_ua)
         if not internal_id:
-            return ""
+            return f"ОШИБКА ПОИСКА: {err}"
 
     resp = requests.get(f"{SCHEME}{API_HOST}/api/2.5/tenders/{internal_id}", timeout=15)
     if resp.status_code != 200:
-        return ""
+        return f"ОШИБКА API: Не удалось открыть карточку {internal_id} (HTTP {resp.status_code})"
 
     data = resp.json().get("data", {})
     title = data.get("title", "Без названия")
