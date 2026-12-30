@@ -1,4 +1,3 @@
-import concurrent.futures
 import io
 import os
 import re
@@ -34,6 +33,11 @@ SYSTEM_PROMPT = """
 5. **Покроковий план дій:** Конкретні кроки (1, 2, 3), що робити менеджеру прямо зараз для перемоги.
 """
 
+def normalize_ua_id(raw_id: str) -> str:
+    """Переводит случайные кириллические буквы-двойники в латиницу."""
+    trans = str.maketrans("асеорхАСЕОРХ", "aceopxACEOPX")
+    return raw_id.strip().translate(trans)
+
 def extract_text_from_url(url: str) -> str:
     try:
         resp = requests.get(url, timeout=20)
@@ -54,34 +58,53 @@ def extract_text_from_url(url: str) -> str:
         return f"[Ошибка чтения файла: {e}]"
     return ""
 
-def find_uuid_via_official_api(ua_id: str) -> tuple[str, str]:
-    """Ищет 32-значный UUID в официальном потоке API Prozorro (быстрый проход по свежим тендерам)."""
-    base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
-    params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
-    checked = 0
+def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
+    """Мгновенно получает 32-значный внутренний ID тендера со страницы Prozorro."""
+    ua_id = normalize_ua_id(ua_id)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "uk-UA,uk;q=0.9,en;q=0.8",
+    }
+
+    # 1. Прямой запрос на веб-страницу тендера Prozorro (работает для любых тендеров: новых и архивных)
+    page_url = f"{SCHEME}prozorro.gov.ua/uk/tender/{ua_id}"
     try:
-        for _ in range(60):  # проверяем до 6 000 последних измененных тендеров (~10–15 секунд)
-            resp = requests.get(base_url, params=params, timeout=15)
-            if resp.status_code != 200:
-                return "", f"API Prozorro вернул статус {resp.status_code}"
-            payload = resp.json()
-            items = payload.get("data", [])
-            checked += len(items)
-            for item in items:
-                if item.get("tenderID") == ua_id:
-                    return item["id"], ""
-            next_offset = payload.get("next_page", {}).get("offset")
-            if not next_offset or not items:
-                break
-            params["offset"] = next_offset
-        return "", f"Тендер {ua_id} не найден среди последних {checked} обновлений (возможно, он старый и не менялся)."
+        resp = requests.get(page_url, headers=headers, timeout=15)
+        if resp.status_code == 404:
+            return "", f"Тендер {ua_id} не существует на портале Prozorro (проверьте правильность номера)."
+        if resp.status_code == 200:
+            # Ищем 32-значный hex ID рядом с полями id или ссылкой на API
+            patterns = [
+                r'"id"\s*:\s*"([a-f0-9]{32})"',
+                r'/tenders/([a-f0-9]{32})',
+                r'"tender_id"\s*:\s*"([a-f0-9]{32})"',
+            ]
+            for pattern in patterns:
+                match = re.search(pattern, resp.text)
+                if match:
+                    return match.group(1), ""
     except Exception as e:
-        return "", f"Сетевая ошибка API: {e}"
+        return "", f"Ошибка при обращении к порталу Prozorro: {e}"
+
+    # 2. Резервный вариант: поиск через внутренний поисковый API веб-портала Prozorro
+    try:
+        search_url = f"{SCHEME}prozorro.gov.ua/api/search/tenders"
+        s_resp = requests.post(search_url, json={"query": ua_id}, headers=headers, timeout=15)
+        if s_resp.status_code == 200:
+            hits = s_resp.json().get("data", [])
+            for h in hits:
+                if h.get("tenderID") == ua_id and h.get("id"):
+                    return h["id"], ""
+    except Exception:
+        pass
+
+    return "", f"Не удалось определить внутренний ID для тендера {ua_id}. Убедитесь, что ссылка ведёт на реальную закупку."
 
 def get_tender_full_info(tender_id_or_ua: str) -> str:
-    internal_id = tender_id_or_ua
-    if tender_id_or_ua.startswith("UA-"):
-        internal_id, err = find_uuid_via_official_api(tender_id_or_ua)
+    internal_id = normalize_ua_id(tender_id_or_ua)
+    if internal_id.upper().startswith("UA-"):
+        internal_id, err = find_uuid_by_ua_id(internal_id)
         if not internal_id:
             return f"ОШИБКА ПОИСКА: {err}"
 
