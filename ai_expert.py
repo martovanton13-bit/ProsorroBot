@@ -235,7 +235,7 @@ def parse_scan_params(raw_text: str, current_filter: dict) -> dict:
     text = re.sub(r"^/(scan|skan)(@\w+)?", "", raw_text, flags=re.IGNORECASE).strip()
     if not text:
         return dict(current_filter)
-    nums = [int(n.replace(" ", "")) for n in re.findall(r"\d[\d\s]{2,}", text)]
+    nums = [int(n) for n in re.findall(r"\d+", text) if int(n) >= 100]
     min_p = current_filter["min_price"]
     max_p = current_filter["max_price"]
     if len(nums) >= 2:
@@ -246,12 +246,12 @@ def parse_scan_params(raw_text: str, current_filter: dict) -> dict:
         else:
             min_p = nums[0]
             max_p = None
-    cleaned = re.sub(r"\d[\d\s]*", " ", text.lower())
+    cleaned = re.sub(r"\d+", " ", text.lower())
     cleaned = re.sub(r"\b(цена|ціна|от|від|до|грн|uah|бюджет|по|на|и|і)\b", " ", cleaned)
     words = [w.strip(",.;:-") for w in cleaned.split() if len(w.strip(",.;:-")) >= 3]
     if words:
-        return {"min_price": min_p, "max_price": max_p, "keywords": words, "use_cpv": False}
-    return {"min_price": min_p, "max_price": max_p, "keywords": list(DEFAULT_KEYWORDS), "use_cpv": True}
+        return {"min_price": min_p, "max_price": max_p, "keywords": words, "use_cpv": False, "custom": True}
+    return {"min_price": min_p, "max_price": max_p, "keywords": list(DEFAULT_KEYWORDS), "use_cpv": True, "custom": False}
 
 def is_tender_relevant(t: dict, flt: dict) -> bool:
     if t.get("status") not in STATUS_LABELS:
@@ -262,14 +262,18 @@ def is_tender_relevant(t: dict, flt: dict) -> bool:
     if flt["max_price"] is not None and amount > flt["max_price"]:
         return False
     title = t.get("title", "").lower()
-    if any(sw in title for sw in STOP_WORDS):
-        return False
     items = t.get("items") or list()
-    for item in items:
-        cpv = item.get("classification", {}).get("id", "")
-        desc = item.get("description", "").lower()
-        if cpv.startswith(STOP_CPV_PREFIXES) or any(sw in desc for sw in STOP_WORDS):
+
+    # Стоп-слова работают только если пользователь не задал своё слово вручную
+    if not flt.get("custom"):
+        if any(sw in title for sw in STOP_WORDS):
             return False
+        for item in items:
+            cpv = item.get("classification", {}).get("id", "")
+            desc = item.get("description", "").lower()
+            if cpv.startswith(STOP_CPV_PREFIXES) or any(sw in desc for sw in STOP_WORDS):
+                return False
+
     if any(kw in title for kw in flt["keywords"]):
         return True
     for item in items:
