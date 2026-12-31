@@ -17,16 +17,14 @@ API_HOST = "public-api.prozorro.gov.ua"
 SYSTEM_PROMPT = """
 Ти — тендерний експерт та юрист із публічних закупівель України (ЗУ «Про публічні закупівлі», Постанова КМУ № 1178).
 
-ЗАВДАННЯ: Прочитай дані тендера та прикріплену тендерну документацію (ТД) і видай МАКСИМАЛЬНО КОРОТКУ, чітку шпаргалку без води (до 1800 символів), мовою запиту користувача.
-Аналізуй ТІЛЬКИ те, що реально написано в тендері (нічого не вигадуй).
+ЗАВДАННЯ: Прочитай дані тендера та документацію і видай ДУЖЕ КОРОТКУ, стислу вижимку (до 1200 символів загалом, по 2–3 рядки на пункт) мовою запиту користувача. Без води та загальних фраз!
 
 СТРУКТУРА ВІДПОВІДІ:
 
-1. 📦 Суть та гроші: Що купують, кількість, бюджет (з ПДВ/без), дедлайн подання та строк поставки.
-2. 💰 Ціна та вигода (+-): Орієнтовна ринкова ціна цього товару в Україні × кількість. Короткий вердикт: вигідно чи бюджет занижений.
-3. 📄 Що по документах (Постанова №1178): Чіткий список, що саме вимагає замовник (довідки, сертифікати, аналогічні договори, забезпечення, локалізація).
-4. ⚠️ Підводні камені: Умови оплати (відстрочка/післяплата), штрафи або дискримінаційні вимоги під «свого» постачальника.
-5. 🚀 Що робити далі (1-2-3): 3 конкретні кроки прямо зараз.
+1. 💰 Ціна замовника: Очікувана вартість з ПДВ та без ПДВ (якщо вказано без ПДВ — порахуй суму з ПДВ +20% і навпаки). Орієнтовна ринкова ціна та чи вигідно.
+2. 📦 Характеристики: Точна назва, кількість, ключові технічні вимоги (1–3 рядки).
+3. 📄 Документи, умови та підводні камені (Постанова №1178): Які головні довідки/сертифікати потрібні, строк поставки, умови оплати (відстрочка/післяплата) та приховані ризики з договору/ТД.
+4. 📞 Постачальники в Україні (3–4 шт.): Реальні українські постачальники/виробники саме цього товару (Назва — сайт — телефон).
 """
 
 def normalize_ua_id(raw_id: str) -> str:
@@ -81,9 +79,7 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
 
-    # Сначала проверяем последние 3000 свежих обновлений (если тендер меняли недавно)
     params = {"descending": 1, "limit": 100, "opt_fields": "tenderID,dateModified"}
-    oldest_ts = None
     try:
         for _ in range(30):
             r = requests.get(base_url, params=params, timeout=10)
@@ -94,8 +90,6 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
             for it in items:
                 if it.get("tenderID") == ua_id:
                     return it["id"], ""
-            if items:
-                oldest_ts = items[-1].get("dateModified")
             nxt = payload.get("next_page", {}).get("offset")
             if not nxt:
                 break
@@ -103,7 +97,6 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     except Exception:
         pass
 
-    # Бинарный поиск по timestamp в официальном API Prozorro (находит любой старый тендер за 2-3 сек)
     m_date = re.match(r"UA-(\d{4}-\d{2}-\d{2})-", ua_id, re.IGNORECASE)
     if m_date:
         try:
@@ -111,7 +104,6 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
             low_ts = target_dt.timestamp() - 86400
             high_ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
 
-            # Находим offset ближе к нужной дате
             for _ in range(12):
                 mid_ts = (low_ts + high_ts) / 2
                 r = requests.get(base_url, params={"offset": f"{mid_ts:.3f}", "limit": 10, "opt_fields": "tenderID,dateModified"}, timeout=10)
@@ -127,7 +119,6 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
                 else:
                     high_ts = mid_ts
 
-            # Сканируем вперед от найденной точки (до 5000 тендеров вокруг этой даты)
             scan_params = {"offset": f"{low_ts:.3f}", "limit": 100, "opt_fields": "tenderID"}
             for _ in range(50):
                 r = requests.get(base_url, params=scan_params, timeout=10)
@@ -204,7 +195,7 @@ async def ask_ai(prompt: str) -> str:
                 ],
                 model=model,
                 temperature=0.2,
-                max_tokens=1600,
+                max_tokens=1000,
             )
             return chat_completion.choices[0].message.content
         except Exception as e:
