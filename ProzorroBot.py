@@ -3,21 +3,30 @@ import io
 import json
 import os
 import re
+import requests
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types, F
-from aiogram.filters import CommandStart
-from ai_expert import get_tender_full_info, ask_ai, extract_text_from_bytes, SCHEME
+from aiogram.types import BufferedInputFile
+from aiogram.filters import CommandStart, Command
+from ai_expert import (
+    get_tender_full_info, ask_ai, extract_text_from_bytes, generate_docs_docx,
+    parse_scan_params, is_tender_relevant, format_tender_card,
+    DEFAULT_KEYWORDS, SCHEME, API_HOST
+)
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 INVITE_CODE = os.getenv("INVITE_CODE", "vip2026")
+DEFAULT_MIN_BUDGET = int(os.getenv("MIN_BUDGET", "30000"))
 ADMIN_ID = os.getenv("ADMIN_ID", "")
 GROUP_ID = os.getenv("GROUP_ID", "")
 
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
+SEEN_TENDERS = set()
 LAST_CONTEXT = dict()
 USERS_FILE = "allowed_users.json"
+SEARCH_FILTER = {"min_price": DEFAULT_MIN_BUDGET, "max_price": None, "keywords": list(DEFAULT_KEYWORDS), "use_cpv": True}
 
 def load_users() -> set:
     users = set()
@@ -53,14 +62,47 @@ async def cmd_start(message: types.Message):
         bot_info = await bot.get_me()
         invite_link = f"{SCHEME}t.me/{bot_info.username}?start={INVITE_CODE}"
         await message.answer(
-            "✅ Бот готов к работе!\n\n"
-            "• Скиньте мне любую ссылку на тендер (Prozorro, SmartTender, Zakupivli.Pro и др.) или его номер UA-2026-... — я прочитаю всю документацию и коротко распишу: суть, бюджет, что нужно по документам (Постанова №1178), риски и план действий.\n"
-            "• Если тендер закрытый — просто перешлите сюда .zip архив или .pdf/.docx файлы документации.\n"
-            "• После разбора напишите свою закупочную цену — я сразу посчитаю выгоду!\n\n"
-            f"🔗 Пригласительная ссылка для команды:\n{invite_link}"
+            "✅ Бот готов! Авто-мониторинг Prozorro включён (энергетика, генераторы, АКБ, ДБЖ; еда исключена).\n\n"
+            "• Поиск с фильтрами: /scan цена 30000 до 60000\n"
+            "• Киньте ссылку на тендер или .zip/.pdf/.docx — дам короткую шпаргалку с ценой (с НДС/без), документами и поставщиками.\n"
+            "• Напишите свою цену закупки — посчитаю маржу.\n"
+            "• Напишите «сделай справки на ФОП/ТОВ ...» — пришлю готовый Word-файл (.docx) под этот тендер!\n\n"
+            f"🔗 Ссылка для команды:\n{invite_link}"
         )
     else:
         await message.answer("🔒 Это закрытый бот. Перейдите по пригласительной ссылке от владельца.")
+
+@dp.message(Command("scan", "skan"))
+async def cmd_scan(message: types.Message):
+    if message.from_user.id not in ALLOWED_USERS:
+        return
+    global SEARCH_FILTER
+    SEARCH_FILTER = parse_scan_params(message.text or "", SEARCH_FILTER)
+    p_info = f"от {SEARCH_FILTER['min_price']:,} грн" + (f" до {SEARCH_FILTER['max_price']:,} грн" if SEARCH_FILTER["max_price"] else "")
+    kw_info = ", ".join(SEARCH_FILTER["keywords"][:4])
+    wait_msg = await message.reply(f"🔎 Ищу активные тендеры (Подання пропозицій / Період уточнень)...\n💰 {p_info}\n🏷 {kw_info}")
+    url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
+    params = {"descending": 1, "limit": 100, "opt_fields": "tenderID,title,value,status,items,tenderPeriod"}
+    found = 0
+    seen_now = set()
+    for _ in range(30):
+        resp = await asyncio.to_thread(requests.get, url, params=params, timeout=20)
+        if resp.status_code != 200:
+            break
+        payload = resp.json()
+        for t in (payload.get("data") or list()):
+            tid = t.get("id")
+            if tid not in seen_now and is_tender_relevant(t, SEARCH_FILTER):
+                seen_now.add(tid)
+                SEEN_TENDERS.add(tid)
+                found += 1
+                await message.answer(format_tender_card(t))
+                if found >= 10:
+                    break
+        if found >= 10 or not payload.get("next_page", {}).get("offset"):
+            break
+        params["offset"] = payload["next_page"]["offset"]
+    await wait_msg.edit_text(f"✅ Найдено профильных тендеров: {found}. Фильтр ({p_info}) сохранён.")
 @dp.message(F.document)
 async def analyze_uploaded_doc(message: types.Message):
     if message.from_user.id not in ALLOWED_USERS:
@@ -68,14 +110,14 @@ async def analyze_uploaded_doc(message: types.Message):
     doc = message.document
     fname = doc.file_name or ""
     if not fname.lower().endswith((".pdf", ".docx", ".zip")):
-        await message.reply("⚠️ Отправьте документацию в формате .pdf, .docx или .zip архив с Prozorro.")
+        await message.reply("⚠️ Отправьте .pdf, .docx или .zip архив с Prozorro.")
         return
-    wait_msg = await message.reply(f"📄 Читаю {fname} и готовлю короткую выжимку...")
+    wait_msg = await message.reply(f"📄 Читаю {fname}...")
     buf = io.BytesIO()
     await bot.download(doc, destination=buf)
     text = await asyncio.to_thread(extract_text_from_bytes, buf.getvalue(), fname)
     if not text.strip():
-        await wait_msg.edit_text("❌ Не удалось извлечь текст (возможно, документ отсканирован как картинка).")
+        await wait_msg.edit_text("❌ Не удалось извлечь текст (возможно, скан).")
         return
     ctx = f"Файл: {fname}\nКомментарий: {message.caption or ''}\n\n{text[:20000]}"
     LAST_CONTEXT[message.from_user.id] = ctx
@@ -90,12 +132,12 @@ async def analyze_tender_link(message: types.Message):
     if message.from_user.id not in ALLOWED_USERS:
         return
     if "/search/" in message.text:
-        await message.reply("⚠️ Это ссылка на список поиска. Откройте конкретный тендер и киньте ссылку сюда.")
+        await message.reply("⚠️ Это ссылка на поиск. Откройте конкретный тендер и киньте ссылку сюда.")
         return
     url_match = re.search(r"(https?://\S+|UA-\d{4}-\d{2}-\d{2}-\d+-[a-zа-яё0-9]+|[a-f0-9]{32})", message.text, re.IGNORECASE)
     if not url_match:
         return
-    wait_msg = await message.reply("⏳ Открываю тендер по ссылке, читаю документацию и готовлю разбор...")
+    wait_msg = await message.reply("⏳ Открываю тендер, читаю документацию и ищу реальных поставщиков...")
     ctx = await asyncio.to_thread(get_tender_full_info, url_match.group(1))
     if not ctx or ctx.startswith("ОШИБКА"):
         await wait_msg.edit_text(f"❌ {ctx}")
@@ -106,26 +148,89 @@ async def analyze_tender_link(message: types.Message):
     clean = analysis.replace("**", "")
     for i in range(0, len(clean), 4000):
         await message.answer(clean[i:i+4000])
+
+@dp.message(F.text.regexp(r"(?i)(справк|довідк|пакет документ|сгенерируй|згенеруй|/docs)"))
+async def handle_generate_docs(message: types.Message):
+    if message.from_user.id not in ALLOWED_USERS:
+        return
+    saved = LAST_CONTEXT.get(message.from_user.id, "")
+    if not saved:
+        await message.reply("⚠️ Сначала скиньте ссылку на тендер или его файлы, чтобы я знал, под какого заказчика делать справки.")
+        return
+    wait_msg = await message.reply("📝 Формирую пакет справок по Постановлению №1178 в Word (.docx)...")
+    try:
+        docx_bytes = await generate_docs_docx(saved, message.text)
+        file_obj = BufferedInputFile(docx_bytes, filename="Dovidky_Prozorro_1178.docx")
+        await wait_msg.delete()
+        await message.answer_document(file_obj, caption="✅ Готовые справки по Постановлению №1178. Проверьте реквизиты, распечатайте и подпишите КЭП.")
+    except Exception as e:
+        await wait_msg.edit_text(f"❌ Ошибка генерации документа: {e}")
+
+@dp.message(F.text.startswith("/"))
+async def ignore_unknown_commands(message: types.Message):
+    if message.from_user.id not in ALLOWED_USERS:
+        return
+    await message.reply("ℹ️ Доступные команды:\n• /scan цена 30000 до 60000 — поиск тендеров по фильтрам\n• Или просто скиньте ссылку на тендер / архив ТД.")
+
 @dp.message(F.text)
 async def handle_followup_chat(message: types.Message):
     if message.from_user.id not in ALLOWED_USERS:
         return
     saved = LAST_CONTEXT.get(message.from_user.id, "")
-    wait_msg = await message.reply("💬 Считаю и проверяю по документам...")
+    wait_msg = await message.reply("💬 Считаю и проверяю по тендеру...")
     if saved:
         prompt = (
-            f"КОНТЕКСТ ТЕНДЕРА И ДОКУМЕНТАЦИИ:\n{saved[:16000]}\n\n"
-            f"ВОПРОС ИЛИ ЦЕНА ОТ ПОЛЬЗОВАТЕЛЯ:\n{message.text}\n\n"
-            f"Ответь максимально коротко и по делу. Если пользователь написал свои цены закупки — "
-            f"посчитай себестоимость, сравни с бюджетом тендера, выведи маржу в грн и % и скажи, выгодно ли заходить."
+            f"КОНТЕКСТ ТЕНДЕРА:\n{saved[:16000]}\n\nСООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ:\n{message.text}\n\n"
+            f"Ответь максимально коротко. Если указана закупочная цена — посчитай себестоимость, бюджет, чистую маржу в грн и % и скажи, выгодно ли."
         )
     else:
-        prompt = f"Вопрос пользователя: {message.text}\nОтветь коротко как тендерный юрист по Prozorro (Украина). Напомни, что можно скинуть ссылку на тендер или файл ТД."
+        prompt = f"Вопрос: {message.text}\nОтветь коротко как тендерный специалист по Prozorro (Украина). Напомни, что можно скинуть ссылку или файл ТД."
     reply_text = await ask_ai(prompt)
     await wait_msg.delete()
     clean = reply_text.replace("**", "")
     for i in range(0, len(clean), 4000):
         await message.answer(clean[i:i+4000])
+
+async def monitor_prozorro():
+    await asyncio.sleep(5)
+    url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
+    offset = None
+    try:
+        r = await asyncio.to_thread(requests.get, url, params={"descending": 1, "limit": 1}, timeout=15)
+        if r.status_code == 200:
+            offset = r.json().get("prev_page", {}).get("offset")
+    except Exception:
+        pass
+    while True:
+        try:
+            params = {"offset": offset, "limit": 100, "opt_fields": "tenderID,title,value,status,items,tenderPeriod"} if offset else {"descending": 1, "limit": 100, "opt_fields": "tenderID,title,value,status,items,tenderPeriod"}
+            while True:
+                resp = await asyncio.to_thread(requests.get, url, params=params, timeout=20)
+                if resp.status_code != 200:
+                    break
+                payload = resp.json()
+                t_list = payload.get("data") or list()
+                for t in t_list:
+                    tid = t.get("id")
+                    if tid not in SEEN_TENDERS:
+                        SEEN_TENDERS.add(tid)
+                        if is_tender_relevant(t, SEARCH_FILTER):
+                            for uid in list(ALLOWED_USERS):
+                                try:
+                                    await bot.send_message(uid, format_tender_card(t))
+                                except Exception:
+                                    pass
+                nxt = payload.get("next_page", {}).get("offset")
+                if offset and nxt:
+                    offset = nxt
+                    params["offset"] = offset
+                if len(t_list) < 100:
+                    if not offset and nxt:
+                        offset = nxt
+                    break
+        except Exception as e:
+            print(f"Ошибка мониторинга: {e}")
+        await asyncio.sleep(300)
 
 async def start_web_server():
     app = web.Application()
@@ -136,7 +241,7 @@ async def start_web_server():
 
 async def main():
     await start_web_server()
-    print("Бот-аналитик Prozorro запущен!")
+    asyncio.create_task(monitor_prozorro())
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
