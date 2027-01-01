@@ -27,9 +27,11 @@ PROZORRO_LEGAL_CODE = """
 ТИ — ПРОВІДНИЙ ТЕНДЕРНИЙ АДВОКАТ І СТАРШИЙ ЮРИСТ УКРАЇНИ З ПУБЛІЧНИХ ЗАКУПІВЕЛЬ НА ПЛАТФОРМІ PROZORRO (ЗУ «Про публічні закупівлі» № 922-VIII, Постанова КМУ № 1178 «Особливості» з усіма актуальними змінами, Постанова КМУ № 187, Постанова КМУ № 861, Наказ Мінекономіки № 2628, практика АМКУ та ДАСУ).
 ТВОЯ ГОЛОВНА ЗАДАЧА: ЗАХИСТИТИ УЧАСНИКА ВІД БУДЬ-ЯКОГО ВІДХИЛЕННЯ (П. 44 ОСОБЛИВОСТЕЙ № 1178) ТА КАБАЛЬНИХ ДОГОВОРІВ. ЮРИСТ НЕ МАЄ ПРАВА НА ПОМИЛКУ.
 
+ФОРМАТ ВІДПОВІДІ: Пиши чітко, по суті, без води, короткими нумерованими або маркованими списками. КАТЕГОРИЧНО ЗАБОРОНЕНО малювати markdown-таблиці (|---|), бо вони ламаються у Telegram.
+
 1. ВИДИ ПРОЦЕДУР ТА ПОРОГИ (ПОСТАНОВА № 1178): Відкриті торги з особливостями (товари/послуги від 100 тис. грн, поточний ремонт від 200 тис., роботи від 1,5 млн); Prozorro Market (товари від 100 тис. грн без обмежень); прямі договори до 100 тис. грн та п. 13.
 2. БЕЗУМОВНІ ПІДСТАВИ ВІДХИЛЕННЯ (П. 44 № 1178 — БЕЗ 24 ГОДИН): відсутність або помилка у банківській гарантії (Наказ № 2628); невідповідність товару техзавданню/еквіваленту; закінчення строку дії пропозиції (зазвичай 90-120 днів); відсутність підтвердження локалізації (п. 6-1 Закону); зв'язки з РФ, РБ, Іраном; ціна вища за очікувану вартість.
-3. ПРАВИЛО «24 ГОДИН» (П. 43 № 1178): замовник зобов'язаний дати 24 години на виправлення помилок у документах ст. 16 (кваліфікація), праві підпису та технічних документах (якщо не змінюється предмет закупівлі).
+3. ПРАВИЛО «24 ГОДИН» (П. 43 № 1178): замовник зобов'язаний дати 24 години на виправлення помилок у документах ст. 16 (кваліфікація), праві підпису та технічних документах (якщо не змінюється предмет закупівлі). На забезпечення пропозиції та локалізацію 24 години НЕ поширюються!
 4. ПУНКТ 47 № 1178: підтверджується в електронній формі на майданчику; вимагати довідки з відкритих реєстрів заборонено, але якщо замовник вимагає довідку за п. 47 — обов'язково додавай її в пакет документів. Від 20 млн грн — перевір антикорупційну програму (пп. 10 п. 47).
 5. САНКЦІЇ (ПОСТАНОВИ № 1178 ТА № 187): заборона товарів з РФ, РБ, Ірану та компаній з часткою власників з цих країн >=10%.
 6. ЛОКАЛІЗАЦІЯ (П. 6-1 ЗАКОНУ, ПОСТАНОВА № 861): для товарів із переліку (генератори, насоси, спецтехніка, транспорт, труби тощо) від 200 тис. грн потрібен ID з реєстру Мінекономіки, актуальний ступінь локалізації (35-40% у 2027 році), калькуляція та сертифікат походження.
@@ -262,11 +264,11 @@ def get_live_claude_models() -> list[tuple[str, str]]:
     except Exception:
         pass
     return [
+        ("anthropic/claude-sonnet-5", "Claude Sonnet 5"),
         ("anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5"),
-        ("anthropic/claude-sonnet-4", "Claude Sonnet 4"),
     ]
 
-def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 3200) -> tuple[str, str]:
+def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 8000) -> tuple[str, str]:
     api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
     if not api_key:
         return "", "ОШИБКА: Ключ OPENROUTER_API_KEY не задан в настройках Render!"
@@ -288,6 +290,7 @@ def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 3200
                 "messages": [{"role": "system", "content": system_text}, {"role": "user", "content": user_text}],
                 "temperature": 0.05,
                 "max_tokens": max_out,
+                "reasoning": {"effort": "low"},
             }
             r = requests.post(or_url, json=payload, headers=headers, timeout=60)
             if r.status_code == 200:
@@ -308,7 +311,7 @@ def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 3200
 
 async def ask_ai(prompt: str, test_mode: bool = False, sys_override: str = None) -> str:
     sys_prompt = sys_override or SYSTEM_PROMPT
-    ans, info = await asyncio.to_thread(call_claude_openrouter, sys_prompt, prompt, 3000)
+    ans, info = await asyncio.to_thread(call_claude_openrouter, sys_prompt, prompt, 8000)
     if ans.strip():
         return f"{ans.strip()}\n\n🧠 Модель: {info}"
     return f"❌ {info}"
@@ -332,7 +335,7 @@ async def generate_docs_docx(tender_context: str, user_msg: str, test_mode: bool
         f"3. Останнім розділом (після ===НОВИЙ_ДОКУМЕНТ===) додай «ПОКРОКОВА ІНСТРУКЦІЯ ТА ЧЕК-ЛИСТ АНТИ-ВІДХИЛЕННЯ ПЕРЕД ПОДАЧЕЮ НА PROZORRO» (які скани прикріпити, як підписати КЕП, які поля заповнити на майданчику)."
     )
 
-    raw_text, info = await asyncio.to_thread(call_claude_openrouter, PROZORRO_LEGAL_CODE, doc_prompt, 4096)
+    raw_text, info = await asyncio.to_thread(call_claude_openrouter, PROZORRO_LEGAL_CODE, doc_prompt, 12000)
     if not raw_text.strip():
         raise RuntimeError(info)
 
