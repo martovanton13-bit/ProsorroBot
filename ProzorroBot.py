@@ -29,10 +29,12 @@ def load_sessions() -> dict:
     if os.path.exists(AUTH_FILE):
         try:
             with open(AUTH_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
         except Exception:
             pass
-    return {"owner": None, "sister": None}
+    return dict()
 
 def save_sessions(data: dict):
     try:
@@ -41,21 +43,24 @@ def save_sessions(data: dict):
     except Exception:
         pass
 
+# Храним сессии по ключу str(user_id): {"role": "owner/sister", "last_active": timestamp}
 SESSIONS = load_sessions()
 
 def check_and_touch_session(user_id: int) -> tuple[bool, str]:
+    uid_key = str(user_id)
+    sess = SESSIONS.get(uid_key)
+    if not sess:
+        return False, "unauthorized"
+
     now = time.time()
-    for role in ("owner", "sister"):
-        sess = SESSIONS.get(role)
-        if sess and sess.get("user_id") == user_id:
-            if now - sess.get("last_active", 0) > SESSION_TIMEOUT_SEC:
-                SESSIONS[role] = None
-                save_sessions(SESSIONS)
-                return False, "expired"
-            sess["last_active"] = now
-            save_sessions(SESSIONS)
-            return True, role
-    return False, "unauthorized"
+    if now - sess.get("last_active", 0) > SESSION_TIMEOUT_SEC:
+        del SESSIONS[uid_key]
+        save_sessions(SESSIONS)
+        return False, "expired"
+
+    sess["last_active"] = now
+    save_sessions(SESSIONS)
+    return True, sess.get("role", "user")
 
 async def try_login_with_credentials(message: types.Message, raw_creds: str) -> bool:
     parts = raw_creds.strip().split()
@@ -80,23 +85,17 @@ async def try_login_with_credentials(message: types.Message, raw_creds: str) -> 
     if not role:
         return False
 
-    old_sess = SESSIONS.get(role)
-    if old_sess and old_sess.get("user_id") != user_id:
-        try:
-            await bot.send_message(old_sess["user_id"], "🔒 Ваша сессия завершена (выполнен вход с другого аккаунта).")
-        except Exception:
-            pass
-
-    SESSIONS[role] = {"user_id": user_id, "last_active": now}
+    SESSIONS[str(user_id)] = {"role": role, "last_active": now}
     save_sessions(SESSIONS)
 
-    if role == "sister" and SESSIONS.get("owner"):
-        owner_id = SESSIONS["owner"].get("user_id")
-        if owner_id and owner_id != user_id:
-            try:
-                await bot.send_message(owner_id, f"🔔 Сестра ({user_name}) вошла под логином LM.")
-            except Exception:
-                pass
+    # Уведомляем активные аккаунты владельца, когда заходит сестра
+    if role == "sister":
+        for uid_str, s_info in list(SESSIONS.items()):
+            if s_info.get("role") == "owner" and uid_str != str(user_id):
+                try:
+                    await bot.send_message(int(uid_str), f"🔔 Сестра ({user_name}) вошла под логином LM.")
+                except Exception:
+                    pass
 
     await message.answer(
         f"✅ Доступ открыт! Профиль: {role_label}\n"
@@ -244,7 +243,7 @@ async def start_web_server():
 
 async def main():
     await start_web_server()
-    print("Бот-аналитик Prozorro запущен (авторизация AM 11334466 / LM 492751 + таймер 20 мин)!")
+    print("Бот-аналитик Prozorro запущен (одновременный вход AM 11334466 / LM 492751 + таймер 20 мин)!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
