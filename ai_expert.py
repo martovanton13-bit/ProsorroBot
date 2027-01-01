@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import io
 import os
@@ -8,6 +9,19 @@ import requests
 import pypdf
 import docx
 from groq import AsyncGroq
+
+# ==========================================
+# КАРТОЧКА ВАШЕЙ КОМПАНИИ (заполните в кавычках)
+# ==========================================
+COMPANY_PROFILE = """
+Назва учасника: ФОП [Впишіть ПІБ або назву ТОВ]
+Код ЄДРПОУ / РНОКПП: [Впишіть код]
+Юридична та поштова адреса: [Впишіть адресу]
+Банківські реквізити (IBAN, банк, МФО): [Впишіть реквізити]
+Телефон / Email: [Впишіть контакти]
+Посада та ПІБ підписанта: Фізична особа-підприємець [Впишіть ПІБ]
+Статус платника податків: [Платник єдиного податку 3 групи без ПДВ / Платник ПДВ]
+"""
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
@@ -39,10 +53,10 @@ SYSTEM_PROMPT = """
    - Оплата: [через скільки днів прийдуть гроші, чи є аванс / післяплата]
 
 4. 📄 Документи та підводні камені (Постанова № 1178):
-   - Чіткий список документів/довідок/сертифікатів, які вимагає замовник, плюс приховані ризики та штрафи з договору.
+   - Точний перелік усіх документів, довідок, додатків та сертифікатів, які вимагає замовник, плюс приховані ризики та штрафи з договору.
 
 5. 📞 Постачальники в Україні (3–4 шт.):
-   - Візьми реальні українські компанії з блоку «ЖИВИЙ ПОШУК ПОСТАЧАЛЬНИКІВ» (або знайди через веб-пошук моделі). Формат: Назва компанії — реальний сайт (домен) — телефон (тільки якщо є в тексті пошуку, не вигадувати!).
+   - Візьми реальні українські компанії з блоку «ЖИВИЙ ПОШУК ПОСТАЧАЛЬНИКІВ». Формат: Назва компанії — реальний сайт (домен) — телефон (тільки якщо є в тексті пошуку, не вигадувати!).
 """
 
 def normalize_ua_id(raw_id: str) -> str:
@@ -63,7 +77,7 @@ def search_real_suppliers_web(product_query: str) -> str:
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"}
 
     try:
-        r = requests.get(search_url, params=params, headers=headers, timeout=10)
+        r = requests.get(search_url, params=params, headers=headers, timeout=5)
         if r.status_code == 200:
             items = re.findall(r'<li class="b_algo"[^>]*>.*?<h2><a href="([^"]+)"[^>]*>(.*?)</a></h2>.*?(?:<p[^>]*>(.*?)</p>)?', r.text, re.S)
             for href, title, snip in items[:6]:
@@ -75,14 +89,14 @@ def search_real_suppliers_web(product_query: str) -> str:
     except Exception:
         pass
 
-    return "\n".join(results[:5])
+    return "\n".join(results[:4])
 def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
     try:
         data = io.BytesIO(raw_bytes)
         fname = filename.lower()
         if fname.endswith(".pdf"):
             reader = pypdf.PdfReader(data)
-            return "\n".join([page.extract_text() or "" for page in reader.pages[:30]])
+            return "\n".join([page.extract_text() or "" for page in reader.pages[:40]])
         elif fname.endswith(".docx"):
             doc = docx.Document(data)
             parts = [p.text for p in doc.paragraphs if p.text.strip()]
@@ -97,7 +111,7 @@ def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
                     if zname.lower().endswith((".pdf", ".docx")) and not zname.startswith("__MACOSX"):
                         txt = extract_text_from_bytes(zf.read(zname), zname)
                         if txt.strip():
-                            out.append(f"\n=== {zname} ===\n{txt[:7500]}")
+                            out.append(f"\n=== ФАЙЛ: {zname} ===\n{txt[:12000]}")
             return "\n".join(out)
     except Exception as e:
         return f"[Помилка читання {filename}: {e}]"
@@ -105,7 +119,7 @@ def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
 
 def extract_text_from_url(url: str, title: str = "") -> str:
     try:
-        resp = requests.get(url, timeout=20)
+        resp = requests.get(url, timeout=8)
         if resp.status_code != 200:
             return ""
         ct = resp.headers.get("Content-Type", "").lower()
@@ -125,11 +139,10 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
     browser_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
-    # 1. Быстрая проверка последних 2500 свежих обновлений в API
     params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
     try:
-        for _ in range(25):
-            r = requests.get(base_url, params=params, timeout=10)
+        for _ in range(15):
+            r = requests.get(base_url, params=params, timeout=6)
             if r.status_code != 200:
                 break
             payload = r.json()
@@ -143,9 +156,8 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     except Exception:
         pass
 
-    # 2. Поиск 32-значного ID через индекс Bing по точному номеру UA-...
     try:
-        br = requests.get(f"{SCHEME}https://bing.com", params={"q": f'"{ua_id}"'}, headers=browser_headers, timeout=10)
+        br = requests.get(f"{SCHEME}https://bing.com", params={"q": f'"{ua_id}"'}, headers=browser_headers, timeout=5)
         if br.status_code == 200:
             m_hex = re.search(r'([a-f0-9]{32})', br.text)
             if m_hex:
@@ -153,14 +165,13 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     except Exception:
         pass
 
-    # 3. Точный проход по API Prozorro с начала суток даты создания (формат UTC без знака +)
     m_date = re.match(r"UA-(\d{4}-\d{2}-\d{2})-", ua_id, re.IGNORECASE)
     if m_date:
         day_str = m_date.group(1)
         scan_params = {"offset": f"{day_str}T00:00:00Z", "limit": 100, "opt_fields": "tenderID"}
         try:
-            for _ in range(350):
-                r = requests.get(base_url, params=scan_params, timeout=10)
+            for _ in range(250):
+                r = requests.get(base_url, params=scan_params, timeout=6)
                 if r.status_code != 200:
                     break
                 payload = r.json()
@@ -176,14 +187,24 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
             pass
 
     return "", (
-        f"Не удалось найти {ua_id} в открытом API (возможно, закупка закрытая по Постановлению №1275).\n"
-        f"💡 Отправьте 32-значный код под названием тендера на странице Prozorro — открою за 0.2 сек!"
+        f"Не удалось открыть {ua_id} по номеру (возможно, закупка закрытая или новая).\n"
+        f"💡 Скопируйте 32-значный код под названием тендера на странице Prozorro — открою мгновенно!"
     )
 def doc_priority(doc: dict) -> int:
     t = (doc.get("title") or "").lower()
     if any(w in t for w in ("тендерн", "документац", "вимог", "техніч", "специфік", "додат", "догов")):
         return 0
     return 1
+
+def _fetch_single_doc(doc: dict) -> str:
+    d_title = doc.get("title", "Документ")
+    d_url = doc.get("url", "")
+    if not d_url:
+        return ""
+    extracted = extract_text_from_url(d_url, d_title)
+    if extracted.strip():
+        return f"\n--- ДОКУМЕНТ: {d_title} ---\n{extracted[:12000]}\n"
+    return ""
 
 def get_tender_full_info(tender_id_or_url: str) -> str:
     raw = normalize_ua_id(tender_id_or_url)
@@ -195,7 +216,7 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
         internal_id, err = find_uuid_by_ua_id(internal_id)
         if not internal_id:
             return f"ОШИБКА ПОИСКА: {err}"
-    resp = requests.get(f"{SCHEME}{API_HOST}/api/2.5/tenders/{internal_id}", timeout=15)
+    resp = requests.get(f"{SCHEME}{API_HOST}/api/2.5/tenders/{internal_id}", timeout=10)
     if resp.status_code != 200:
         return f"ОШИБКА API: Не удалось открыть карточку {internal_id} (HTTP {resp.status_code})"
 
@@ -213,18 +234,14 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
         cpv = i.get("classification", {}).get("id", "")
         items_text += f"{idx}. {i.get('description', '')} (ДК {cpv}) — {i.get('quantity', '')} {i.get('unit', {}).get('name', '')} | Поставка до: {deliv_end or 'див. ТД'}\n"
 
-    sorted_docs = sorted(data.get("documents") or list(), key=doc_priority)
-    docs_text = ""
-    for doc in sorted_docs[:10]:
-        d_title = doc.get("title", "Документ")
-        d_url = doc.get("url", "")
-        if d_url:
-            extracted = extract_text_from_url(d_url, d_title)
-            if extracted.strip():
-                docs_text += f"\n--- ДОКУМЕНТ: {d_title} ---\n{extracted[:6500]}\n"
-
+    sorted_docs = sorted(data.get("documents") or list(), key=doc_priority)[:8]
     search_basis = items_list[0].get("description", title) if items_list else title
-    live_suppliers = search_real_suppliers_web(search_basis)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        future_sup = pool.submit(search_real_suppliers_web, search_basis)
+        future_docs = [pool.submit(_fetch_single_doc, d) for d in sorted_docs]
+        live_suppliers = future_sup.result()
+        docs_text = "".join(f.result() for f in future_docs)
 
     return (
         f"Номер тендера: {data.get('tenderID')}\n"
@@ -235,22 +252,21 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
         f"Кінцевий строк подання пропозицій: {end_date}\n"
         f"Період уточнень до: {enq_date}\n\n"
         f"ПОЗИЦІЇ ЗАКУПІВЛІ:\n{items_text}\n"
-        f"ЖИВИЙ ПОШУК ПОСТАЧАЛЬНИКІВ В УКРАЇНІ:\n{live_suppliers or 'Не знайдено через швидкий пошук — використай веб-пошук моделі!'}\n\n"
-        f"ПОВНИЙ ТЕКСТ ТЕНДЕРНОЇ ДОКУМЕНТАЦІЇ ТА ДОГОВОРУ:\n{docs_text[:20000]}"
+        f"ЖИВИЙ ПОШУК ПОСТАЧАЛЬНИКІВ В УКРАЇНІ:\n{live_suppliers or 'Не знайдено через швидкий пошук'}\n\n"
+        f"ПОВНИЙ ТЕКСТ ТЕНДЕРНОЇ ДОКУМЕНТАЦІЇ ТА ДОГОВОРУ:\n{docs_text[:45000]}"
     )
 
-def ask_openrouter_fallback(system_text: str, user_text: str, max_out: int = 2200) -> str:
+def call_openrouter_sync(system_text: str, user_text: str, max_out: int = 2500, use_paid_claude: bool = True) -> str:
     if not OPENROUTER_API_KEY:
         return ""
-    free_models = (
-        "qwen/qwen-2.5-72b-instruct:free",
-        "meta-llama/llama-3.3-70b-instruct:free",
-        "mistralai/mistral-small-3.1-24b-instruct:free",
-        "deepseek/deepseek-chat-v3-0324:free",
+    models = (
+        ("anthropic/claude-sonnet-4", "google/gemini-2.5-pro", "qwen/qwen-2.5-72b-instruct:free")
+        if use_paid_claude else
+        ("qwen/qwen-2.5-72b-instruct:free", "meta-llama/llama-3.3-70b-instruct:free")
     )
     headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"}
     or_url = f"{SCHEME}openrouter.ai/api/v1/chat/completions"
-    for m in free_models:
+    for m in models:
         try:
             payload = {
                 "model": m,
@@ -258,7 +274,7 @@ def ask_openrouter_fallback(system_text: str, user_text: str, max_out: int = 220
                 "temperature": 0.1,
                 "max_tokens": max_out,
             }
-            r = requests.post(or_url, json=payload, headers=headers, timeout=25)
+            r = requests.post(or_url, json=payload, headers=headers, timeout=45)
             if r.status_code == 200:
                 choices = r.json().get("choices") or list()
                 if choices:
@@ -269,11 +285,18 @@ def ask_openrouter_fallback(system_text: str, user_text: str, max_out: int = 220
             continue
     return ""
 
-async def ask_ai(prompt: str) -> str:
-    for model in ("groq/compound", "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.1-8b-instant"):
+async def ask_ai(prompt: str, test_mode: bool = False, sys_override: str = None) -> str:
+    sys_prompt = sys_override or SYSTEM_PROMPT
+
+    if OPENROUTER_API_KEY and not test_mode:
+        or_ans = await asyncio.to_thread(call_openrouter_sync, sys_prompt, prompt, 2500, True)
+        if or_ans and or_ans.strip():
+            return or_ans
+
+    for model in ("openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.1-8b-instant"):
         try:
             chat_completion = await groq_client.chat.completions.create(
-                messages=[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+                messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": prompt}],
                 model=model,
                 temperature=0.1,
                 max_tokens=2200,
@@ -284,38 +307,40 @@ async def ask_ai(prompt: str) -> str:
         except Exception:
             continue
 
-    or_ans = await asyncio.to_thread(ask_openrouter_fallback, SYSTEM_PROMPT, prompt, 2200)
-    if or_ans and or_ans.strip():
-        return or_ans
+    return "⏳ Все модели сейчас заняты. Повторите запрос через 20 секунд."
 
-    return "⏳ Все бесплатные нейросети сейчас заняты. Повторите запрос через 30 секунд."
-
-async def generate_docs_docx(tender_context: str, requisites: str) -> bytes:
+async def generate_docs_docx(tender_context: str, user_msg: str, test_mode: bool = False) -> bytes:
+    today_str = datetime.date.today().strftime("%d.%m.%Y")
     doc_prompt = (
-        f"Ти — професійний тендерний юрист України. Склади офіційні довідки українською мовою для подання на Prozorro за Постановою КМУ № 1178.\n"
-        f"ДАНІ ТЕНДЕРА:\n{tender_context[:14000]}\n\nРЕКВІЗИТИ УЧАСНИКА:\n{requisites}\n\n"
-        f"Склади 3 окремі документи (розділяй їх рядком ===НОВИЙ_ДОКУМЕНТ===):\n"
-        f"1. Довідка про відсутність підстав для відмови в участі (п. 47 Постанови КМУ № 1178).\n"
-        f"2. Гарантійний лист щодо країни походження товару (відсутність товарів з РФ/РБ/Ірану) та вимог локалізації (за потреби).\n"
-        f"3. Лист-згода з істотними умовами проєкту договору та технічними вимогами замовника.\n"
-        f"Пиши офіційним діловим стилем, без зайвих коментарів, тільки готові тексти довідок із шапкою на Замовника та підписом Учасника."
+        f"Ти — професійний тендерний юрист України (ЗУ «Про публічні закупівлі», Постанова КМУ № 1178).\n"
+        f"Склади ПОВНИЙ ІНДИВІДУАЛЬНИЙ ПАКЕТ ДОКУМЕНТІВ українською мовою строго за вимогами та додатками цього конкретного тендера.\n\n"
+        f"БАЗОВІ РЕКВІЗИТИ УЧАСНИКА:\n{COMPANY_PROFILE}\n\n"
+        f"ДОДАТКОВІ ВКАЗІВКИ КОРИСТУВАЧА (якщо вказано інший ФОП/ТОВ — використай його):\n{user_msg}\n\n"
+        f"ПОВНИЙ ТЕКСТ ТЕНДЕРА ТА ТЕНДЕРНОЇ ДОКУМЕНТАЦІЇ:\n{tender_context[:35000]}\n\n"
+        f"ІНСТРУКЦІЯ З ОФОРМЛЕННЯ:\n"
+        f"1. Вивчи всі Додатки та вимоги ТД цього замовника. Склади УСІ довідки, листи та таблиці, які замовник вимагає скласти у довільній формі або за формою додатка (включаючи: довідку за п. 47 Постанови №1178, гарантійний лист про країну походження/санкції РФ-РБ-Іран та локалізацію, лист-згоду з проєктом договору та техвимогами, технічну специфікацію/пропозицію та інші спеціальні довідки, якщо замовник їх вимагає у ТД).\n"
+        f"2. Кожен окремий документ розділяй рядком ===НОВИЙ_ДОКУМЕНТ===. У кожному документі став шапку на Замовника, вихідний № та дату {today_str}, заголовок, текст/таблицю та підпис Учасника.\n"
+        f"3. Останнім розділом (після ===НОВИЙ_ДОКУМЕНТ===) додай «ЧЕК-ЛИСТ ДЛЯ ЗАВАНТАЖЕННЯ НА МАЙДАНЧИК»: чіткий список, які ще скани потрібно прикріпити до тендера (Витяг з ЄДР, сертифікати якості на товар, аналогічні договори тощо) та на що звернути увагу, щоб пропозицію не відхилили."
     )
+
     raw_text = ""
-    for model in ("openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.1-8b-instant"):
-        try:
-            resp = await groq_client.chat.completions.create(
-                messages=[{"role": "user", "content": doc_prompt}],
-                model=model,
-                temperature=0.1,
-                max_tokens=3000,
-            )
-            raw_text = resp.choices[0].message.content or ""
-            if raw_text.strip():
-                break
-        except Exception:
-            continue
+    if OPENROUTER_API_KEY and not test_mode:
+        raw_text = await asyncio.to_thread(call_openrouter_sync, "Ти елітний тендерний юрист України.", doc_prompt, 4096, True)
+
     if not raw_text.strip():
-        raw_text = await asyncio.to_thread(ask_openrouter_fallback, "Ти тендерний юрист України.", doc_prompt, 3000)
+        for model in ("openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.1-8b-instant"):
+            try:
+                resp = await groq_client.chat.completions.create(
+                    messages=[{"role": "user", "content": doc_prompt}],
+                    model=model,
+                    temperature=0.1,
+                    max_tokens=3500,
+                )
+                raw_text = resp.choices[0].message.content or ""
+                if raw_text.strip():
+                    break
+            except Exception:
+                continue
 
     document = docx.Document()
     blocks = raw_text.split("===НОВИЙ_ДОКУМЕНТ===")
