@@ -246,16 +246,32 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
         f"ПОВНИЙ ТЕКСТ ТЕНДЕРНОЇ ДОКУМЕНТАЦІЇ ТА ДОГОВОРУ:\n{docs_text[:60000]}"
     )
 
+def get_live_claude_models() -> list[tuple[str, str]]:
+    try:
+        r = requests.get(f"{SCHEME}openrouter.ai/api/v1/models", timeout=8)
+        if r.status_code == 200:
+            all_models = r.json().get("data") or list()
+            sonnets = list()
+            for m in all_models:
+                mid = m.get("id", "")
+                if mid.startswith("anthropic/claude") and "sonnet" in mid and ":free" not in mid and ":beta" not in mid:
+                    sonnets.append((mid, m.get("name") or mid))
+            if sonnets:
+                sonnets.sort(key=lambda x: x[0], reverse=True)
+                return sonnets[:4]
+    except Exception:
+        pass
+    return [
+        ("anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5"),
+        ("anthropic/claude-sonnet-4", "Claude Sonnet 4"),
+    ]
+
 def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 3200) -> tuple[str, str]:
     api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
     if not api_key:
         return "", "ОШИБКА: Ключ OPENROUTER_API_KEY не задан в настройках Render!"
 
-    models = (
-        ("anthropic/claude-sonnet-4", "Claude Sonnet 4"),
-        ("anthropic/claude-3.7-sonnet", "Claude 3.7 Sonnet"),
-        ("google/gemini-2.5-pro", "Gemini 2.5 Pro"),
-    )
+    models = get_live_claude_models()
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -263,7 +279,7 @@ def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 3200
         "X-Title": "ProzorroLegalBot",
     }
     or_url = f"{SCHEME}openrouter.ai/api/v1/chat/completions"
-    last_err = ""
+    all_errs = list()
 
     for model_id, label in models:
         try:
@@ -281,14 +297,14 @@ def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 3200
                     if txt.strip():
                         return txt, label
             else:
-                last_err = f"HTTP {r.status_code}: {r.text[:200]}"
-                print(f"OPENROUTER ERROR ({model_id}): {last_err}")
+                err_msg = f"[{model_id}] HTTP {r.status_code}: {r.text[:140]}"
+                all_errs.append(err_msg)
+                print(f"OPENROUTER ERROR: {err_msg}")
         except Exception as e:
-            last_err = str(e)
-            print(f"OPENROUTER EXCEPTION ({model_id}): {last_err}")
+            all_errs.append(f"[{model_id}] {e}")
             continue
 
-    return "", f"ОШИБКА OPENROUTER: {last_err}"
+    return "", "ОШИБКА OPENROUTER:\n" + "\n".join(all_errs[:2])
 
 async def ask_ai(prompt: str, test_mode: bool = False, sys_override: str = None) -> str:
     sys_prompt = sys_override or SYSTEM_PROMPT
