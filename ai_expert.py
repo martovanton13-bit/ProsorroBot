@@ -140,7 +140,26 @@ def extract_text_from_url(url: str, title: str = "") -> str:
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
-    browser_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    browser_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"}
+
+    try:
+        p_resp = requests.get(f"{SCHEME}prozorro.gov.ua/uk/tender/{ua_id}", headers=browser_headers, timeout=6)
+        if p_resp.status_code == 200:
+            m_hex = re.search(r'"id"\s*:\s*"([a-f0-9]{32})"', p_resp.text) or re.search(r'/tenders/([a-f0-9]{32})', p_resp.text)
+            if m_hex:
+                return m_hex.group(1), ""
+    except Exception:
+        pass
+
+    try:
+        br = requests.get(f"{SCHEME}https://bing.com", params={"q": f'"{ua_id}"'}, headers=browser_headers, timeout=5)
+        if br.status_code == 200:
+            m_hex = re.search(r'([a-f0-9]{32})', br.text)
+            if m_hex:
+                return m_hex.group(1), ""
+    except Exception:
+        pass
+
     params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
     try:
         for _ in range(15):
@@ -157,14 +176,7 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
             params["offset"] = nxt
     except Exception:
         pass
-    try:
-        br = requests.get(f"{SCHEME}https://bing.com", params={"q": f'"{ua_id}"'}, headers=browser_headers, timeout=5)
-        if br.status_code == 200:
-            m_hex = re.search(r'([a-f0-9]{32})', br.text)
-            if m_hex:
-                return m_hex.group(1), ""
-    except Exception:
-        pass
+
     m_date = re.match(r"UA-(\d{4}-\d{2}-\d{2})-", ua_id, re.IGNORECASE)
     if m_date:
         day_str = m_date.group(1)
@@ -185,6 +197,7 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
                 scan_params["offset"] = nxt
         except Exception:
             pass
+
     return "", f"Не удалось открыть {ua_id} по номеру. Скопируйте 32-значный код под названием тендера на странице Prozorro."
 def doc_priority(doc: dict) -> int:
     t = (doc.get("title") or "").lower()
