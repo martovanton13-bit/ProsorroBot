@@ -127,9 +127,10 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
 
-    params = {"descending": 1, "limit": 100, "opt_fields": "tenderID,dateModified"}
+    # 1. Быстрая проверка последних 2000 свежих обновлений
+    params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
     try:
-        for _ in range(30):
+        for _ in range(20):
             r = requests.get(base_url, params=params, timeout=10)
             if r.status_code != 200:
                 break
@@ -144,17 +145,13 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     except Exception:
         pass
 
-    m_date = re.match(r"UA-(\d{4}-\d{2}-\d{2})-(\d+)-", ua_id, re.IGNORECASE)
+    # 2. Точный старт по ISO-дате создания тендера (в API Prozorro offset — это строка вида 2026-12-27T00:00:00+02:00)
+    m_date = re.match(r"UA-(\d{4}-\d{2}-\d{2})-", ua_id, re.IGNORECASE)
     if m_date:
+        day_str = m_date.group(1)
+        scan_params = {"offset": f"{day_str}T00:00:00+02:00", "limit": 100, "opt_fields": "tenderID"}
         try:
-            day_str = m_date.group(1)
-            seq_num = int(m_date.group(2))
-            est_hour = min(23, max(0, int(seq_num / 450)))
-            target_dt = datetime.datetime.fromisoformat(f"{day_str}T{est_hour:02d}:00:00+02:00")
-
-            start_ts = target_dt.timestamp() - 10800
-            scan_params = {"offset": f"{start_ts:.3f}", "limit": 100, "opt_fields": "tenderID"}
-            for _ in range(250):
+            for _ in range(350):  # До 35 000 записей от начала суток создания тендера
                 r = requests.get(base_url, params=scan_params, timeout=10)
                 if r.status_code != 200:
                     break
@@ -171,8 +168,8 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
             pass
 
     return "", (
-        f"Не удалось быстро найти {ua_id} в потоке API.\n"
-        f"💡 Лайфхак: скопируйте 32-значный код прямо под названием тендера на странице Prozorro (например, 13bbc466e2ee...) и отправьте его сюда — открою за 0.2 сек!"
+        f"Не удалось найти {ua_id} в открытом потоке API (возможно, закупка закрыта по Постановлению №1275).\n"
+        f"💡 Если тендер открыт: скопируйте 32-значный код прямо под названием тендера на странице Prozorro и отправьте сюда — открою за 0.2 сек!"
     )
 def doc_priority(doc: dict) -> int:
     t = (doc.get("title") or "").lower()
