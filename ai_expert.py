@@ -1,3 +1,4 @@
+import asyncio
 import datetime
 import io
 import os
@@ -9,15 +10,16 @@ import docx
 from groq import AsyncGroq
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 groq_client = AsyncGroq(api_key=GROQ_API_KEY)
 
 SCHEME = "https://"
 API_HOST = "public-api.prozorro.gov.ua"
 
 DEFAULT_KEYWORDS = (
-    "генератор", "акумулятор", "акб", "зарядна станція",
-    "дбж", "джерело безперебійного", "інвертор", "батарея",
-    "сонячна панель", "стабілізатор напруги", "електростанція"
+    "генератор", "акумулятор", "акб", "зарядна станц",
+    "дбж", "джерело безперебійн", "інвертор", "батаре",
+    "сонячна панел", "стабілізатор", "електростанц"
 )
 CPV_PREFIXES = ("3112", "314", "3115")
 
@@ -37,19 +39,50 @@ STATUS_LABELS = {
 SYSTEM_PROMPT = """
 Ти — тендерний експерт та юрист із публічних закупівель України (ЗУ «Про публічні закупівлі», Постанова КМУ № 1178).
 
-ЗАВДАННЯ: Видай ДУЖЕ КОРОТКУ, стислу вижимку (до 1300 символів загалом) мовою запиту користувача. Без води!
+СУВОРІ ПРАВИЛА ТОЧНОСТІ:
+1. Видай ДУЖЕ КОРОТКУ, стислу вижимку (до 1300 символів загалом) мовою запиту користувача. Без води!
+2. Використовуй ВИКЛЮЧНО факти з переданого тексту тендера та блоку «РЕЗУЛЬТАТИ ЖИВОГО ПОШУКУ В ІНТЕРНЕТІ».
+3. КАТЕГОРИЧНО ЗАБОРОНЕНО вигадувати цифри, ціни, сайти чи номери телефонів! Якщо в тексті пошуку немає реального телефону компанії — напиши лише її назву та реальний сайт із пошуку.
 
 СТРУКТУРА ВІДПОВІДІ:
-1. 💰 Ціна замовника: Бюджет з ПДВ та без ПДВ (якщо вказано без ПДВ — порахуй +20% і навпаки). Орієнтовна ринкова ціна та чи вигідно.
+1. 💰 Ціна замовника: Бюджет з ПДВ та без ПДВ (якщо вказано без ПДВ — порахуй +20% і навпаки). Орієнтовна ринкова ціна (за даними пошуку) та чи вигідно.
 2. 📦 Характеристики: Точна назва, кількість, головні техвимоги (1–3 рядки).
-3. 📄 Документи, умови та підводні камені (Постанова №1178): Які довідки/сертифікати потрібні, строк поставки, оплата (відстрочка/післяплата) та приховані ризики.
-4. 📞 Постачальники в Україні (3–4 шт.): Обов'язково знайди через веб-пошук РЕАЛЬНІ українські компанії/імпортерів саме цього товару (Назва — реальний сайт — реальний телефон). КАТЕГОРИЧНО ЗАБОРОНЕНО вигадувати фейкові номери на кшталт 555-12-34, 777-88-99 чи 123-45-67! Якщо в пошуку не видно номера телефону — пиши лише назву та реальний сайт.
+3. 📄 Документи, умови та підводні камені (Постанова №1178): Які довідки/сертифікати потрібні, строк поставки, оплата (відстрочка/післяплата) та ризики.
+4. 📞 Постачальники в Україні (3–4 шт.): Реальні компанії, знайдені в блоці живого пошуку (Назва — реальний сайт — телефон, якщо є в пошуку).
 """
 
 def normalize_ua_id(raw_id: str) -> str:
     trans = str.maketrans("асеорхАСЕОРХ", "aceopxACEOPX")
     return raw_id.strip().translate(trans)
 
+def stem_word(word: str) -> str:
+    w = word.lower().strip(",.;:-")
+    if len(w) > 5:
+        return re.sub(r"(и|і|ів|їв|ами|ями|ах|ях|ом|ем|ою|ею|а|я|у|ю|е|є|о)$", "", w)
+    return w
+
+def search_real_suppliers_web(product_query: str) -> str:
+    clean_q = re.sub(r"[^\w\s\-]", " ", product_query)[:80].strip()
+    if not clean_q:
+        return ""
+    try:
+        r = requests.post(
+            "https://duckduckgo.com",
+            data={"q": f"купити оптом {clean_q} Україна ціна контакти телефон"},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            timeout=10
+        )
+        if r.status_code != 200:
+            return ""
+        snippets = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</', r.text, re.S)
+        lines = list()
+        for href, title, snip in snippets[:6]:
+            t_clean = re.sub(r"<.*?>", "", title).strip()
+            s_clean = re.sub(r"<.*?>", "", snip).strip()
+            lines.append(f"- {t_clean} | URL: {href} | Опис: {s_clean}")
+        return "\n".join(lines)
+    except Exception:
+        return ""
 def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
     try:
         data = io.BytesIO(raw_bytes)
@@ -93,6 +126,7 @@ def extract_text_from_url(url: str, title: str = "") -> str:
     except Exception:
         pass
     return ""
+
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
@@ -166,6 +200,7 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
     data = resp.json().get("data", {})
     val = data.get("value", {})
     vat = "з ПДВ" if val.get("valueAddedTaxIncluded") else "без ПДВ"
+    title = data.get("title", "Без назви")
     items_text = "".join(
         f"{idx}. {i.get('description', '')} — {i.get('quantity', '')} {i.get('unit', {}).get('name', '')}\n"
         for idx, i in enumerate(data.get("items") or list(), 1)
@@ -178,29 +213,72 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
             extracted = extract_text_from_url(d_url, d_title)
             if extracted.strip():
                 docs_text += f"\n--- ДОКУМЕНТ: {d_title} ---\n{extracted[:6500]}\n"
+
+    live_suppliers = search_real_suppliers_web(title)
     return (
         f"Номер: {data.get('tenderID')}\nЗамовник: {data.get('procuringEntity', {}).get('name', 'Невідомо')}\n"
-        f"Назва: {data.get('title', 'Без назви')}\nОпис: {data.get('description', '')}\n"
+        f"Назва: {title}\nОпис: {data.get('description', '')}\n"
         f"Бюджет: {val.get('amount', 0)} {val.get('currency', 'UAH')} ({vat})\n"
         f"Подання пропозицій до: {data.get('tenderPeriod', {}).get('endDate', 'Не вказано')}\n\n"
-        f"ПОЗИЦІЇ ЗАКУПІВЛІ:\n{items_text}\nТЕНДЕРНА ДОКУМЕНТАЦІЯ:\n{docs_text[:20000]}"
+        f"ПОЗИЦІЇ ЗАКУПІВЛІ:\n{items_text}\n"
+        f"РЕЗУЛЬТАТИ ЖИВОГО ПОШУКУ В ІНТЕРНЕТІ (ТІЛЬКИ РЕАЛЬНІ САЙТИ ТА ТЕЛЕФОНИ):\n{live_suppliers}\n\n"
+        f"ТЕНДЕРНА ДОКУМЕНТАЦІЯ:\n{docs_text[:18000]}"
     )
+def ask_openrouter_fallback(system_text: str, user_text: str, max_out: int = 1200) -> str:
+    if not OPENROUTER_API_KEY:
+        return ""
+    free_models = (
+        "qwen/qwen-2.5-72b-instruct:free",
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "mistralai/mistral-small-3.1-24b-instruct:free",
+        "deepseek/deepseek-chat-v3-0324:free",
+    )
+    headers = {
+        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    for m in free_models:
+        try:
+            payload = {
+                "model": m,
+                "messages": [
+                    {"role": "system", "content": system_text},
+                    {"role": "user", "content": user_text},
+                ],
+                "temperature": 0.1,
+                "max_tokens": max_out,
+            }
+            r = requests.post("https://openrouter.ai", json=payload, headers=headers, timeout=25)
+            if r.status_code == 200:
+                choices = r.json().get("choices") or list()
+                if choices:
+                    txt = choices[0].get("message", {}).get("content", "")
+                    if txt.strip():
+                        return txt
+        except Exception:
+            continue
+    return ""
 
 async def ask_ai(prompt: str) -> str:
-    last_err = ""
     for model in ("groq/compound", "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.1-8b-instant"):
         try:
             chat_completion = await groq_client.chat.completions.create(
                 messages=[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
                 model=model,
-                temperature=0.2,
+                temperature=0.1,
                 max_tokens=1100,
             )
-            return chat_completion.choices[0].message.content
-        except Exception as e:
-            last_err = str(e)
+            ans = chat_completion.choices[0].message.content
+            if ans and ans.strip():
+                return ans
+        except Exception:
             continue
-    return f"Ошибка нейросети: {last_err}"
+
+    or_ans = await asyncio.to_thread(ask_openrouter_fallback, SYSTEM_PROMPT, prompt, 1100)
+    if or_ans and or_ans.strip():
+        return or_ans
+
+    return "⏳ Все бесплатные модели сейчас заняты (минутный лимит). Повторите запрос через 30 секунд."
 
 async def generate_docs_docx(tender_context: str, requisites: str) -> bytes:
     doc_prompt = (
@@ -212,13 +290,23 @@ async def generate_docs_docx(tender_context: str, requisites: str) -> bytes:
         f"3. Лист-згода з істотними умовами проєкту договору та технічними вимогами замовника.\n"
         f"Пиши офіційним діловим стилем, без зайвих коментарів, тільки готові тексти довідок із шапкою на Замовника та підписом Учасника."
     )
-    resp = await groq_client.chat.completions.create(
-        messages=[{"role": "user", "content": doc_prompt}],
-        model="openai/gpt-oss-120b",
-        temperature=0.2,
-        max_tokens=3000,
-    )
-    raw_text = resp.choices[0].message.content or ""
+    raw_text = ""
+    for model in ("openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.1-8b-instant"):
+        try:
+            resp = await groq_client.chat.completions.create(
+                messages=[{"role": "user", "content": doc_prompt}],
+                model=model,
+                temperature=0.1,
+                max_tokens=3000,
+            )
+            raw_text = resp.choices[0].message.content or ""
+            if raw_text.strip():
+                break
+        except Exception:
+            continue
+    if not raw_text.strip():
+        raw_text = await asyncio.to_thread(ask_openrouter_fallback, "Ти тендерний юрист України.", doc_prompt, 3000)
+
     document = docx.Document()
     blocks = raw_text.split("===НОВИЙ_ДОКУМЕНТ===")
     for idx, block in enumerate(blocks):
@@ -248,10 +336,11 @@ def parse_scan_params(raw_text: str, current_filter: dict) -> dict:
             max_p = None
     cleaned = re.sub(r"\d+", " ", text.lower())
     cleaned = re.sub(r"\b(цена|ціна|от|від|до|грн|uah|бюджет|по|на|и|і)\b", " ", cleaned)
-    words = [w.strip(",.;:-") for w in cleaned.split() if len(w.strip(",.;:-")) >= 3]
+    raw_words = [w.strip(",.;:-") for w in cleaned.split() if len(w.strip(",.;:-")) >= 3]
+    words = [stem_word(w) for w in raw_words]
     if words:
-        return {"min_price": min_p, "max_price": max_p, "keywords": words, "use_cpv": False, "custom": True}
-    return {"min_price": min_p, "max_price": max_p, "keywords": list(DEFAULT_KEYWORDS), "use_cpv": True, "custom": False}
+        return {"min_price": min_p, "max_price": max_p, "keywords": words, "raw_query": " ".join(raw_words), "use_cpv": False, "custom": True}
+    return {"min_price": min_p, "max_price": max_p, "keywords": list(DEFAULT_KEYWORDS), "raw_query": "", "use_cpv": True, "custom": False}
 
 def is_tender_relevant(t: dict, flt: dict) -> bool:
     if t.get("status") not in STATUS_LABELS:
@@ -264,7 +353,6 @@ def is_tender_relevant(t: dict, flt: dict) -> bool:
     title = t.get("title", "").lower()
     items = t.get("items") or list()
 
-    # Стоп-слова работают только если пользователь не задал своё слово вручную
     if not flt.get("custom"):
         if any(sw in title for sw in STOP_WORDS):
             return False
