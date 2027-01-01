@@ -46,7 +46,6 @@ PROZORRO_LEGAL_CODE = """
 13. ДОГОВІР ТА П. 19 № 1178: штрафи (0,1%/день, 7% за непоставку), відстрочка оплати, підстави зміни ціни.
 14. АРИФМЕТИКА ТА ПДВ: учасник є платником ПДВ (ІПН 369870436170), тому ціни вказуй з урахуванням ПДВ 20% (якщо закупівля не звільнена від ПДВ); ціна за одиницю * кількість має точно дорівнювати загальній сумі до копійки.
 """
-
 SYSTEM_PROMPT = f"""
 {PROZORRO_LEGAL_CODE}
 
@@ -91,6 +90,7 @@ def search_real_suppliers_web(product_query: str) -> str:
     except Exception:
         pass
     return "\n".join(results[:4])
+
 def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
     try:
         data = io.BytesIO(raw_bytes)
@@ -136,25 +136,45 @@ def extract_text_from_url(url: str, title: str = "") -> str:
     except Exception:
         pass
     return ""
-
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
-    browser_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"}
+    browser_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Referer": f"{SCHEME}prozorro.gov.ua/uk/tender/{ua_id}",
+        "Origin": f"{SCHEME}prozorro.gov.ua",
+    }
 
-    try:
-        p_resp = requests.get(f"{SCHEME}prozorro.gov.ua/uk/tender/{ua_id}", headers=browser_headers, timeout=6)
-        if p_resp.status_code == 200:
-            m_hex = re.search(r'"id"\s*:\s*"([a-f0-9]{32})"', p_resp.text) or re.search(r'/tenders/([a-f0-9]{32})', p_resp.text)
-            if m_hex:
-                return m_hex.group(1), ""
-    except Exception:
-        pass
+    portal_endpoints = [
+        ("POST", f"{SCHEME}prozorro.gov.ua/api/search/tenders", {"text": ua_id}, None),
+        ("GET", f"{SCHEME}prozorro.gov.ua/api/search/tenders", None, {"text": ua_id}),
+        ("GET", f"{SCHEME}prozorro.gov.ua/api/tenders/{ua_id}", None, None),
+    ]
+    for method, ep_url, json_body, q_params in portal_endpoints:
+        try:
+            if method == "POST":
+                r = requests.post(ep_url, json=json_body, headers=browser_headers, timeout=7)
+            else:
+                r = requests.get(ep_url, params=q_params, headers=browser_headers, timeout=7)
+            if r.status_code == 200:
+                payload = r.json()
+                items = payload.get("data") if isinstance(payload, dict) else payload
+                if isinstance(items, dict) and items.get("id"):
+                    return items["id"], ""
+                if isinstance(items, list):
+                    for it in items:
+                        if isinstance(it, dict) and it.get("tenderID") == ua_id and it.get("id"):
+                            return it["id"], ""
+                    if items and isinstance(items[0], dict) and items[0].get("id"):
+                        return items[0]["id"], ""
+        except Exception:
+            pass
 
     try:
         br = requests.get(f"{SCHEME}https://bing.com", params={"q": f'"{ua_id}"'}, headers=browser_headers, timeout=5)
         if br.status_code == 200:
-            m_hex = re.search(r'([a-f0-9]{32})', br.text)
+            m_hex = re.search(r'/tenders/([a-f0-9]{32})', br.text)
             if m_hex:
                 return m_hex.group(1), ""
     except Exception:
@@ -180,25 +200,27 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     m_date = re.match(r"UA-(\d{4}-\d{2}-\d{2})-", ua_id, re.IGNORECASE)
     if m_date:
         day_str = m_date.group(1)
-        scan_params = {"offset": f"{day_str}T00:00:00Z", "limit": 100, "opt_fields": "tenderID"}
-        try:
-            for _ in range(250):
-                r = requests.get(base_url, params=scan_params, timeout=6)
-                if r.status_code != 200:
-                    break
-                payload = r.json()
-                items = payload.get("data") or list()
-                for it in items:
-                    if it.get("tenderID") == ua_id:
-                        return it["id"], ""
-                nxt = payload.get("next_page", {}).get("offset")
-                if not nxt or len(items) < 100:
-                    break
-                scan_params["offset"] = nxt
-        except Exception:
-            pass
+        for tz in ("+02:00", "+03:00"):
+            scan_params = {"offset": f"{day_str}T00:00:00{tz}", "limit": 100, "opt_fields": "tenderID"}
+            try:
+                for _ in range(120):
+                    r = requests.get(base_url, params=scan_params, timeout=6)
+                    if r.status_code != 200:
+                        break
+                    payload = r.json()
+                    items = payload.get("data") or list()
+                    for it in items:
+                        if it.get("tenderID") == ua_id:
+                            return it["id"], ""
+                    nxt = payload.get("next_page", {}).get("offset")
+                    if not nxt or len(items) < 100:
+                        break
+                    scan_params["offset"] = nxt
+            except Exception:
+                pass
 
     return "", f"Не удалось открыть {ua_id} по номеру. Скопируйте 32-значный код под названием тендера на странице Prozorro."
+
 def doc_priority(doc: dict) -> int:
     t = (doc.get("title") or "").lower()
     if any(w in t for w in ("тендерн", "документац", "вимог", "техніч", "специфік", "додат", "догов")):
@@ -214,7 +236,6 @@ def _fetch_single_doc(doc: dict) -> str:
     if extracted.strip():
         return f"\n--- ДОКУМЕНТ: {d_title} ---\n{extracted[:15000]}\n"
     return ""
-
 def get_tender_full_info(tender_id_or_url: str) -> str:
     raw = normalize_ua_id(tender_id_or_url)
     m = re.search(r"(UA-\d{4}-\d{2}-\d{2}-\d+-[a-z0-9]+|[a-f0-9]{32})", raw, re.IGNORECASE)
