@@ -3,6 +3,7 @@ import datetime
 import io
 import os
 import re
+import urllib.parse
 import zipfile
 import requests
 import pypdf
@@ -19,30 +20,30 @@ API_HOST = "public-api.prozorro.gov.ua"
 SYSTEM_PROMPT = """
 Ти — провідний тендерний експерт та юрист із публічних закупівель України (ЗУ «Про публічні закупівлі», Постанова КМУ № 1178).
 
-СУВОРІ ПРАВИЛА ТОЧНОСТІ:
+СУВОРІ ПРАВИЛА ФОРМАТУ ТА ТОЧНОСТІ:
 1. Використовуй ВИКЛЮЧНО реальні цифри, дати та вимоги з переданого тексту тендера і документації. КАТЕГОРИЧНО ЗАБОРОНЕНО вигадувати цифри, ціни чи номери телефонів!
-2. Пиши стисло, чітко, по пунктах, без води (до 1800 символів), мовою запиту користувача.
+2. ЗАБОРОНЕНО малювати широкі markdown-таблиці (|---|), пиши ТІЛЬКИ короткими маркованими списками, щоб відповідь гарантовано вмістила всі 5 блоків!
+3. Мова відповіді — мова запиту користувача.
 
-ОБОВ'ЯЗКОВА СТРУКТУРА ВІДПОВІДІ:
+ОБОВ'ЯЗКОВА СТРУКТУРА ВІДПОВІДІ (УСІ 5 ПУНКТІВ ОБОВ'ЯЗКОВІ):
 
 1. 💰 Ціна замовника:
-   - Точна очікувана вартість з ПДВ та без ПДВ (якщо в тендері вказано без ПДВ — порахуй +20%, якщо з ПДВ — вирахуй без ПДВ).
-   - Орієнтовна ринкова ціна (пиши ТІЛЬКИ якщо є реальні цифри в блоці пошуку, інакше напиши «ціну уточнити у постачальників»).
+   - Бюджет без ПДВ та з ПДВ (порахуй +20% або -20% точно).
+   - Ринкова ціна (ТІЛЬКИ якщо є реальні цифри в блоці пошуку, інакше напиши «уточнити у постачальників»).
 
 2. 📦 Товар та характеристики:
-   - Точна назва, кількість по кожній позиції, ключові технічні параметри та код ДК.
+   - Короткий список позицій: назва, кількість, розміри/параметри, код ДК.
 
-3. 📅 Строки та оплата (КРИТИЧНО ВАЖЛИВО):
-   - Подача заявок до: [точна дата і час із тендера]
-   - Поставка товару: [до якого числа або протягом скількох днів]
-   - Оплата: [через скільки банківських/робочих днів прийдуть гроші; чи є аванс/передплата, чи 100% післяплата]
+3. 📅 Строки та оплата:
+   - Подача заявок до: [дата і час]
+   - Поставка товару: [дата або строк]
+   - Оплата: [через скільки днів прийдуть гроші, чи є аванс / післяплата]
 
 4. 📄 Документи та підводні камені (Постанова № 1178):
-   - Детальний і точний перелік усіх документів, які вимагає замовник (які саме довідки, сертифікати якості/відповідності, листи від виробника, аналогічні договори, забезпечення пропозиції/договору, вимоги до локалізації чи походження товару).
-   - Приховані ризики та штрафи з проєкту договору.
+   - Чіткий список документів/довідок/сертифікатів, які вимагає замовник, плюс приховані ризики та штрафи з договору.
 
 5. 📞 Постачальники в Україні (3–4 шт.):
-   - Візьми реальні компанії з блоку «ЖИВИЙ ПОШУК ПОСТАЧАЛЬНИКІВ» (або знайди через веб-пошук). Формат: Назва компанії — реальний сайт — реальний телефон (якщо телефон є в тексті; вигадувати номери суворо заборонено!).
+   - Візьми реальні українські компанії з блоку «ЖИВИЙ ПОШУК ПОСТАЧАЛЬНИКІВ» (або знайди через веб-пошук моделі). Формат: Назва компанії — реальний сайт (домен) — телефон (тільки якщо є в тексті пошуку, не вигадувати!).
 """
 
 def normalize_ua_id(raw_id: str) -> str:
@@ -50,7 +51,6 @@ def normalize_ua_id(raw_id: str) -> str:
     return raw_id.strip().translate(trans)
 
 def search_real_suppliers_web(product_query: str) -> str:
-    # Очищаем запрос от цифр, размеров и кодов ДК, оставляя суть товара (первые 4 слова)
     cleaned = re.sub(r"\b\d+[\d\.,\-\*xх]*\b", " ", product_query)
     cleaned = re.sub(r"[^\w\sа-яА-ЯіІїЇєЄґҐ]", " ", cleaned)
     words = [w for w in cleaned.split() if len(w) >= 3][:4]
@@ -59,23 +59,26 @@ def search_real_suppliers_web(product_query: str) -> str:
         return ""
 
     results = list()
+    q_encoded = urllib.parse.quote(f"купити оптом {short_q} Україна виробник постачальник")
+
     try:
-        r = requests.post(
-            "https://duckduckgo.com",
-            data={"q": f"купити оптом {short_q} Україна контакти"},
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+        r = requests.get(
+            f"https://bing.com{q_encoded}&cc=UA&setlang=uk",
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"},
             timeout=10
         )
         if r.status_code == 200:
-            links = re.findall(r'<a rel="nofollow" href="([^"]+)" class=\'result-link\'>(.*?)</a>', r.text, re.S)
-            snippets = re.findall(r'<td class=\'result-snippet\'>(.*?)</td>', r.text, re.S)
-            for idx, (href, title) in enumerate(links[:5]):
+            items = re.findall(r'<li class="b_algo"[^>]*>.*?<h2><a href="([^"]+)"[^>]*>(.*?)</a></h2>.*?(?:<p[^>]*>(.*?)</p>)?', r.text, re.S)
+            for href, title, snip in items[:6]:
+                if any(bad in href for bad in ("prozorro.gov.ua", "zakupivli.pro", "smarttender.biz", "clarity-project")):
+                    continue
                 t_clean = re.sub(r"<.*?>", "", title).strip()
-                s_clean = re.sub(r"<.*?>", "", snippets[idx]).strip() if idx < len(snippets) else ""
+                s_clean = re.sub(r"<.*?>", "", snip).strip()
                 results.append(f"- {t_clean} | Сайт: {href} | Опис: {s_clean}")
     except Exception:
         pass
-    return "\n".join(results)
+
+    return "\n".join(results[:5])
 def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
     try:
         data = io.BytesIO(raw_bytes)
@@ -210,7 +213,6 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
         cpv = i.get("classification", {}).get("id", "")
         items_text += f"{idx}. {i.get('description', '')} (ДК {cpv}) — {i.get('quantity', '')} {i.get('unit', {}).get('name', '')} | Поставка до: {deliv_end or 'див. ТД'}\n"
 
-    # Сортируем документы: сначала ТД, приложения и договор
     sorted_docs = sorted(data.get("documents") or list(), key=doc_priority)
     docs_text = ""
     for doc in sorted_docs[:10]:
@@ -219,7 +221,7 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
         if d_url:
             extracted = extract_text_from_url(d_url, d_title)
             if extracted.strip():
-                docs_text += f"\n--- ДОКУМЕНТ: {d_title} ---\n{extracted[:7500]}\n"
+                docs_text += f"\n--- ДОКУМЕНТ: {d_title} ---\n{extracted[:6500]}\n"
 
     search_basis = items_list[0].get("description", title) if items_list else title
     live_suppliers = search_real_suppliers_web(search_basis)
@@ -234,10 +236,10 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
         f"Період уточнень до: {enq_date}\n\n"
         f"ПОЗИЦІЇ ЗАКУПІВЛІ:\n{items_text}\n"
         f"ЖИВИЙ ПОШУК ПОСТАЧАЛЬНИКІВ В УКРАЇНІ:\n{live_suppliers or 'Не знайдено через швидкий пошук — використай веб-пошук моделі!'}\n\n"
-        f"ПОВНИЙ ТЕКСТ ТЕНДЕРНОЇ ДОКУМЕНТАЦІЇ ТА ДОГОВОРУ:\n{docs_text[:24000]}"
+        f"ПОВНИЙ ТЕКСТ ТЕНДЕРНОЇ ДОКУМЕНТАЦІЇ ТА ДОГОВОРУ:\n{docs_text[:20000]}"
     )
 
-def ask_openrouter_fallback(system_text: str, user_text: str, max_out: int = 1600) -> str:
+def ask_openrouter_fallback(system_text: str, user_text: str, max_out: int = 2200) -> str:
     if not OPENROUTER_API_KEY:
         return ""
     free_models = (
@@ -273,7 +275,7 @@ async def ask_ai(prompt: str) -> str:
                 messages=[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
                 model=model,
                 temperature=0.1,
-                max_tokens=1500,
+                max_tokens=2200,
             )
             ans = chat_completion.choices[0].message.content
             if ans and ans.strip():
@@ -281,7 +283,7 @@ async def ask_ai(prompt: str) -> str:
         except Exception:
             continue
 
-    or_ans = await asyncio.to_thread(ask_openrouter_fallback, SYSTEM_PROMPT, prompt, 1500)
+    or_ans = await asyncio.to_thread(ask_openrouter_fallback, SYSTEM_PROMPT, prompt, 2200)
     if or_ans and or_ans.strip():
         return or_ans
 
