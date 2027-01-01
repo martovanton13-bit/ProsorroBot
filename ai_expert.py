@@ -254,7 +254,7 @@ def get_live_claude_models() -> list[tuple[str, str]]:
             sonnets = list()
             for m in all_models:
                 mid = m.get("id", "")
-                if mid.startswith("anthropic/claude") and "sonnet" in mid and ":free" not in mid and ":beta" not in mid:
+                if mid.startswith("anthropic/claude") and "sonnet" in mid and ":" not in mid:
                     sonnets.append((mid, m.get("name") or mid))
             if sonnets:
                 sonnets.sort(key=lambda x: x[0], reverse=True)
