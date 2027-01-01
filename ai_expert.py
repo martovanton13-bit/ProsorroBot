@@ -16,80 +16,73 @@ groq_client = AsyncGroq(api_key=GROQ_API_KEY)
 SCHEME = "https://"
 API_HOST = "public-api.prozorro.gov.ua"
 
-DEFAULT_KEYWORDS = (
-    "генератор", "акумулятор", "акб", "зарядна станц",
-    "дбж", "джерело безперебійн", "інвертор", "батаре",
-    "сонячна панел", "стабілізатор", "електростанц"
-)
-CPV_PREFIXES = ("3112", "314", "3115")
-
-STOP_WORDS = (
-    "продукт", "харчуван", "м'ясо", "мясо", "молоко", "хліб", "овочі", "фрукти",
-    "крупа", "цукор", "борошно", "олія", "сир", "масло", "риба", "яйця", "ковбас",
-    "напої", "вода питна", "кейтеринг", "їдальн", "медикамент", "лікарськ", "препарат",
-    "одяг", "взуття", "папір", "канцеляр", "прибиран", "ремонт доріг", "бензин", "дизпаливо"
-)
-STOP_CPV_PREFIXES = ("03", "15", "18", "33", "55", "85", "90")
-
-STATUS_LABELS = {
-    "active.tendering": "🟢 Подання пропозицій",
-    "active.enquiries": "🟡 Період уточнень",
-}
-
 SYSTEM_PROMPT = """
-Ти — тендерний експерт та юрист із публічних закупівель України (ЗУ «Про публічні закупівлі», Постанова КМУ № 1178).
+Ти — провідний тендерний експерт та юрист із публічних закупівель України (ЗУ «Про публічні закупівлі», Постанова КМУ № 1178).
 
 СУВОРІ ПРАВИЛА ТОЧНОСТІ:
-1. Видай ДУЖЕ КОРОТКУ, стислу вижимку (до 1300 символів загалом) мовою запиту користувача. Без води!
-2. Використовуй ВИКЛЮЧНО факти з переданого тексту тендера та блоку «РЕЗУЛЬТАТИ ЖИВОГО ПОШУКУ В ІНТЕРНЕТІ».
-3. КАТЕГОРИЧНО ЗАБОРОНЕНО вигадувати цифри, ціни, сайти чи номери телефонів! Якщо в тексті пошуку немає реального телефону компанії — напиши лише її назву та реальний сайт із пошуку.
+1. Використовуй ВИКЛЮЧНО реальні цифри, дати та вимоги з переданого тексту тендера і документації. КАТЕГОРИЧНО ЗАБОРОНЕНО вигадувати цифри, ціни чи номери телефонів!
+2. Пиши стисло, чітко, по пунктах, без води (до 1800 символів), мовою запиту користувача.
 
-СТРУКТУРА ВІДПОВІДІ:
-1. 💰 Ціна замовника: Бюджет з ПДВ та без ПДВ (якщо вказано без ПДВ — порахуй +20% і навпаки). Орієнтовна ринкова ціна (за даними пошуку) та чи вигідно.
-2. 📦 Характеристики: Точна назва, кількість, головні техвимоги (1–3 рядки).
-3. 📄 Документи, умови та підводні камені (Постанова №1178): Які довідки/сертифікати потрібні, строк поставки, оплата (відстрочка/післяплата) та ризики.
-4. 📞 Постачальники в Україні (3–4 шт.): Реальні компанії, знайдені в блоці живого пошуку (Назва — реальний сайт — телефон, якщо є в пошуку).
+ОБОВ'ЯЗКОВА СТРУКТУРА ВІДПОВІДІ:
+
+1. 💰 Ціна замовника:
+   - Точна очікувана вартість з ПДВ та без ПДВ (якщо в тендері вказано без ПДВ — порахуй +20%, якщо з ПДВ — вирахуй без ПДВ).
+   - Орієнтовна ринкова ціна (пиши ТІЛЬКИ якщо є реальні цифри в блоці пошуку, інакше напиши «ціну уточнити у постачальників»).
+
+2. 📦 Товар та характеристики:
+   - Точна назва, кількість по кожній позиції, ключові технічні параметри та код ДК.
+
+3. 📅 Строки та оплата (КРИТИЧНО ВАЖЛИВО):
+   - Подача заявок до: [точна дата і час із тендера]
+   - Поставка товару: [до якого числа або протягом скількох днів]
+   - Оплата: [через скільки банківських/робочих днів прийдуть гроші; чи є аванс/передплата, чи 100% післяплата]
+
+4. 📄 Документи та підводні камені (Постанова № 1178):
+   - Детальний і точний перелік усіх документів, які вимагає замовник (які саме довідки, сертифікати якості/відповідності, листи від виробника, аналогічні договори, забезпечення пропозиції/договору, вимоги до локалізації чи походження товару).
+   - Приховані ризики та штрафи з проєкту договору.
+
+5. 📞 Постачальники в Україні (3–4 шт.):
+   - Візьми реальні компанії з блоку «ЖИВИЙ ПОШУК ПОСТАЧАЛЬНИКІВ» (або знайди через веб-пошук). Формат: Назва компанії — реальний сайт — реальний телефон (якщо телефон є в тексті; вигадувати номери суворо заборонено!).
 """
 
 def normalize_ua_id(raw_id: str) -> str:
     trans = str.maketrans("асеорхАСЕОРХ", "aceopxACEOPX")
     return raw_id.strip().translate(trans)
 
-def stem_word(word: str) -> str:
-    w = word.lower().strip(",.;:-")
-    if len(w) > 5:
-        return re.sub(r"(и|і|ів|їв|ами|ями|ах|ях|ом|ем|ою|ею|а|я|у|ю|е|є|о)$", "", w)
-    return w
-
 def search_real_suppliers_web(product_query: str) -> str:
-    clean_q = re.sub(r"[^\w\s\-]", " ", product_query)[:80].strip()
-    if not clean_q:
+    # Очищаем запрос от цифр, размеров и кодов ДК, оставляя суть товара (первые 4 слова)
+    cleaned = re.sub(r"\b\d+[\d\.,\-\*xх]*\b", " ", product_query)
+    cleaned = re.sub(r"[^\w\sа-яА-ЯіІїЇєЄґҐ]", " ", cleaned)
+    words = [w for w in cleaned.split() if len(w) >= 3][:4]
+    short_q = " ".join(words).strip()
+    if not short_q:
         return ""
+
+    results = list()
     try:
         r = requests.post(
             "https://duckduckgo.com",
-            data={"q": f"купити оптом {clean_q} Україна ціна контакти телефон"},
+            data={"q": f"купити оптом {short_q} Україна контакти"},
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
             timeout=10
         )
-        if r.status_code != 200:
-            return ""
-        snippets = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</', r.text, re.S)
-        lines = list()
-        for href, title, snip in snippets[:6]:
-            t_clean = re.sub(r"<.*?>", "", title).strip()
-            s_clean = re.sub(r"<.*?>", "", snip).strip()
-            lines.append(f"- {t_clean} | URL: {href} | Опис: {s_clean}")
-        return "\n".join(lines)
+        if r.status_code == 200:
+            links = re.findall(r'<a rel="nofollow" href="([^"]+)" class=\'result-link\'>(.*?)</a>', r.text, re.S)
+            snippets = re.findall(r'<td class=\'result-snippet\'>(.*?)</td>', r.text, re.S)
+            for idx, (href, title) in enumerate(links[:5]):
+                t_clean = re.sub(r"<.*?>", "", title).strip()
+                s_clean = re.sub(r"<.*?>", "", snippets[idx]).strip() if idx < len(snippets) else ""
+                results.append(f"- {t_clean} | Сайт: {href} | Опис: {s_clean}")
     except Exception:
-        return ""
+        pass
+    return "\n".join(results)
 def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
     try:
         data = io.BytesIO(raw_bytes)
         fname = filename.lower()
         if fname.endswith(".pdf"):
             reader = pypdf.PdfReader(data)
-            return "\n".join([page.extract_text() or "" for page in reader.pages[:25]])
+            return "\n".join([page.extract_text() or "" for page in reader.pages[:30]])
         elif fname.endswith(".docx"):
             doc = docx.Document(data)
             parts = [p.text for p in doc.paragraphs if p.text.strip()]
@@ -104,7 +97,7 @@ def extract_text_from_bytes(raw_bytes: bytes, filename: str) -> str:
                     if zname.lower().endswith((".pdf", ".docx")) and not zname.startswith("__MACOSX"):
                         txt = extract_text_from_bytes(zf.read(zname), zname)
                         if txt.strip():
-                            out.append(f"\n=== {zname} ===\n{txt[:7000]}")
+                            out.append(f"\n=== {zname} ===\n{txt[:7500]}")
             return "\n".join(out)
     except Exception as e:
         return f"[Помилка читання {filename}: {e}]"
@@ -183,6 +176,11 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
         except Exception:
             pass
     return "", f"Тендер {ua_id} закрыт в API (оборонная закупка №1275). Скиньте сюда .zip/.pdf/.docx файл — разберу!"
+def doc_priority(doc: dict) -> int:
+    t = (doc.get("title") or "").lower()
+    if any(w in t for w in ("тендерн", "документац", "вимог", "техніч", "специфік", "додат", "догов")):
+        return 0
+    return 1
 
 def get_tender_full_info(tender_id_or_url: str) -> str:
     raw = normalize_ua_id(tender_id_or_url)
@@ -197,34 +195,49 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
     resp = requests.get(f"{SCHEME}{API_HOST}/api/2.5/tenders/{internal_id}", timeout=15)
     if resp.status_code != 200:
         return f"ОШИБКА API: Не удалось открыть карточку {internal_id} (HTTP {resp.status_code})"
+
     data = resp.json().get("data", {})
     val = data.get("value", {})
     vat = "з ПДВ" if val.get("valueAddedTaxIncluded") else "без ПДВ"
     title = data.get("title", "Без назви")
-    items_text = "".join(
-        f"{idx}. {i.get('description', '')} — {i.get('quantity', '')} {i.get('unit', {}).get('name', '')}\n"
-        for idx, i in enumerate(data.get("items") or list(), 1)
-    )
+    end_date = data.get("tenderPeriod", {}).get("endDate", "Не вказано")
+    enq_date = data.get("enquiryPeriod", {}).get("endDate", "Не вказано")
+
+    items_list = data.get("items") or list()
+    items_text = ""
+    for idx, i in enumerate(items_list, 1):
+        deliv_end = i.get("deliveryDate", {}).get("endDate", "")[:10]
+        cpv = i.get("classification", {}).get("id", "")
+        items_text += f"{idx}. {i.get('description', '')} (ДК {cpv}) — {i.get('quantity', '')} {i.get('unit', {}).get('name', '')} | Поставка до: {deliv_end or 'див. ТД'}\n"
+
+    # Сортируем документы: сначала ТД, приложения и договор
+    sorted_docs = sorted(data.get("documents") or list(), key=doc_priority)
     docs_text = ""
-    for doc in (data.get("documents") or list())[:8]:
+    for doc in sorted_docs[:10]:
         d_title = doc.get("title", "Документ")
         d_url = doc.get("url", "")
         if d_url:
             extracted = extract_text_from_url(d_url, d_title)
             if extracted.strip():
-                docs_text += f"\n--- ДОКУМЕНТ: {d_title} ---\n{extracted[:6500]}\n"
+                docs_text += f"\n--- ДОКУМЕНТ: {d_title} ---\n{extracted[:7500]}\n"
 
-    live_suppliers = search_real_suppliers_web(title)
+    search_basis = items_list[0].get("description", title) if items_list else title
+    live_suppliers = search_real_suppliers_web(search_basis)
+
     return (
-        f"Номер: {data.get('tenderID')}\nЗамовник: {data.get('procuringEntity', {}).get('name', 'Невідомо')}\n"
-        f"Назва: {title}\nОпис: {data.get('description', '')}\n"
-        f"Бюджет: {val.get('amount', 0)} {val.get('currency', 'UAH')} ({vat})\n"
-        f"Подання пропозицій до: {data.get('tenderPeriod', {}).get('endDate', 'Не вказано')}\n\n"
+        f"Номер тендера: {data.get('tenderID')}\n"
+        f"Замовник: {data.get('procuringEntity', {}).get('name', 'Невідомо')}\n"
+        f"Назва: {title}\n"
+        f"Опис: {data.get('description', '')}\n"
+        f"Бюджет замовника: {val.get('amount', 0)} {val.get('currency', 'UAH')} ({vat})\n"
+        f"Кінцевий строк подання пропозицій: {end_date}\n"
+        f"Період уточнень до: {enq_date}\n\n"
         f"ПОЗИЦІЇ ЗАКУПІВЛІ:\n{items_text}\n"
-        f"РЕЗУЛЬТАТИ ЖИВОГО ПОШУКУ В ІНТЕРНЕТІ (ТІЛЬКИ РЕАЛЬНІ САЙТИ ТА ТЕЛЕФОНИ):\n{live_suppliers}\n\n"
-        f"ТЕНДЕРНА ДОКУМЕНТАЦІЯ:\n{docs_text[:18000]}"
+        f"ЖИВИЙ ПОШУК ПОСТАЧАЛЬНИКІВ В УКРАЇНІ:\n{live_suppliers or 'Не знайдено через швидкий пошук — використай веб-пошук моделі!'}\n\n"
+        f"ПОВНИЙ ТЕКСТ ТЕНДЕРНОЇ ДОКУМЕНТАЦІЇ ТА ДОГОВОРУ:\n{docs_text[:24000]}"
     )
-def ask_openrouter_fallback(system_text: str, user_text: str, max_out: int = 1200) -> str:
+
+def ask_openrouter_fallback(system_text: str, user_text: str, max_out: int = 1600) -> str:
     if not OPENROUTER_API_KEY:
         return ""
     free_models = (
@@ -233,18 +246,12 @@ def ask_openrouter_fallback(system_text: str, user_text: str, max_out: int = 120
         "mistralai/mistral-small-3.1-24b-instruct:free",
         "deepseek/deepseek-chat-v3-0324:free",
     )
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json",
-    }
+    headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"}
     for m in free_models:
         try:
             payload = {
                 "model": m,
-                "messages": [
-                    {"role": "system", "content": system_text},
-                    {"role": "user", "content": user_text},
-                ],
+                "messages": [{"role": "system", "content": system_text}, {"role": "user", "content": user_text}],
                 "temperature": 0.1,
                 "max_tokens": max_out,
             }
@@ -266,7 +273,7 @@ async def ask_ai(prompt: str) -> str:
                 messages=[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
                 model=model,
                 temperature=0.1,
-                max_tokens=1100,
+                max_tokens=1500,
             )
             ans = chat_completion.choices[0].message.content
             if ans and ans.strip():
@@ -274,16 +281,16 @@ async def ask_ai(prompt: str) -> str:
         except Exception:
             continue
 
-    or_ans = await asyncio.to_thread(ask_openrouter_fallback, SYSTEM_PROMPT, prompt, 1100)
+    or_ans = await asyncio.to_thread(ask_openrouter_fallback, SYSTEM_PROMPT, prompt, 1500)
     if or_ans and or_ans.strip():
         return or_ans
 
-    return "⏳ Все бесплатные модели сейчас заняты (минутный лимит). Повторите запрос через 30 секунд."
+    return "⏳ Все бесплатные нейросети сейчас заняты. Повторите запрос через 30 секунд."
 
 async def generate_docs_docx(tender_context: str, requisites: str) -> bytes:
     doc_prompt = (
         f"Ти — професійний тендерний юрист України. Склади офіційні довідки українською мовою для подання на Prozorro за Постановою КМУ № 1178.\n"
-        f"ДАНІ ТЕНДЕРА:\n{tender_context[:12000]}\n\nРЕКВІЗИТИ УЧАСНИКА:\n{requisites}\n\n"
+        f"ДАНІ ТЕНДЕРА:\n{tender_context[:14000]}\n\nРЕКВІЗИТИ УЧАСНИКА:\n{requisites}\n\n"
         f"Склади 3 окремі документи (розділяй їх рядком ===НОВИЙ_ДОКУМЕНТ===):\n"
         f"1. Довідка про відсутність підстав для відмови в участі (п. 47 Постанови КМУ № 1178).\n"
         f"2. Гарантійний лист щодо країни походження товару (відсутність товарів з РФ/РБ/Ірану) та вимог локалізації (за потреби).\n"
@@ -318,70 +325,3 @@ async def generate_docs_docx(tender_context: str, requisites: str) -> bytes:
     buf = io.BytesIO()
     document.save(buf)
     return buf.getvalue()
-
-def parse_scan_params(raw_text: str, current_filter: dict) -> dict:
-    text = re.sub(r"^/(scan|skan)(@\w+)?", "", raw_text, flags=re.IGNORECASE).strip()
-    if not text:
-        return dict(current_filter)
-    nums = [int(n) for n in re.findall(r"\d+", text) if int(n) >= 100]
-    min_p = current_filter["min_price"]
-    max_p = current_filter["max_price"]
-    if len(nums) >= 2:
-        min_p, max_p = min(nums[0], nums[1]), max(nums[0], nums[1])
-    elif len(nums) == 1:
-        if re.search(r"(до|max|макс)", text, re.IGNORECASE):
-            max_p = nums[0]
-        else:
-            min_p = nums[0]
-            max_p = None
-    cleaned = re.sub(r"\d+", " ", text.lower())
-    cleaned = re.sub(r"\b(цена|ціна|от|від|до|грн|uah|бюджет|по|на|и|і)\b", " ", cleaned)
-    raw_words = [w.strip(",.;:-") for w in cleaned.split() if len(w.strip(",.;:-")) >= 3]
-    words = [stem_word(w) for w in raw_words]
-    if words:
-        return {"min_price": min_p, "max_price": max_p, "keywords": words, "raw_query": " ".join(raw_words), "use_cpv": False, "custom": True}
-    return {"min_price": min_p, "max_price": max_p, "keywords": list(DEFAULT_KEYWORDS), "raw_query": "", "use_cpv": True, "custom": False}
-
-def is_tender_relevant(t: dict, flt: dict) -> bool:
-    if t.get("status") not in STATUS_LABELS:
-        return False
-    amount = t.get("value", {}).get("amount", 0)
-    if flt["min_price"] is not None and amount < flt["min_price"]:
-        return False
-    if flt["max_price"] is not None and amount > flt["max_price"]:
-        return False
-    title = t.get("title", "").lower()
-    items = t.get("items") or list()
-
-    if not flt.get("custom"):
-        if any(sw in title for sw in STOP_WORDS):
-            return False
-        for item in items:
-            cpv = item.get("classification", {}).get("id", "")
-            desc = item.get("description", "").lower()
-            if cpv.startswith(STOP_CPV_PREFIXES) or any(sw in desc for sw in STOP_WORDS):
-                return False
-
-    if any(kw in title for kw in flt["keywords"]):
-        return True
-    for item in items:
-        desc = item.get("description", "").lower()
-        cpv = item.get("classification", {}).get("id", "")
-        if any(kw in desc for kw in flt["keywords"]):
-            return True
-        if flt.get("use_cpv") and cpv.startswith(CPV_PREFIXES):
-            return True
-    return False
-
-def format_tender_card(t: dict) -> str:
-    ua_id = t.get("tenderID", "")
-    title = t.get("title", "Без названия")
-    amount = t.get("value", {}).get("amount", 0)
-    status_text = STATUS_LABELS.get(t.get("status"), t.get("status", ""))
-    end_date = t.get("tenderPeriod", {}).get("endDate", "")[:10]
-    link = f"{SCHEME}prozorro.gov.ua/tender/{ua_id}"
-    return (
-        f"🔥 Подходящий тендер!\n\n📌 {title}\n📊 Статус: {status_text}\n"
-        f"💰 Бюджет: {amount:,.0f} грн\n⏳ Подача до: {end_date or 'уточняется'}\n"
-        f"🔢 Номер: {ua_id}\n🔗 Ссылка: {link}\n\nКиньте ссылку сюда для разбора."
-    )
