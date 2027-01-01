@@ -12,10 +12,10 @@ from ai_expert import get_tender_full_info, ask_ai, extract_text_from_bytes, gen
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 OWNER_LOGIN = "AM"
-OWNER_CODE = os.getenv("OWNER_CODE", "74928153")
+OWNER_CODE = os.getenv("OWNER_CODE", "11334466")
 
 SISTER_LOGIN = "LM"
-SISTER_CODE = os.getenv("SISTER_CODE", "618493")
+SISTER_CODE = os.getenv("SISTER_CODE", "492751")
 
 SESSION_TIMEOUT_SEC = 20 * 60
 
@@ -69,7 +69,7 @@ def check_and_touch_session(user_id: int) -> tuple[bool, str]:
 async def register_failed_attempt(message: types.Message):
     uid = message.from_user.id
     FAILED_ATTEMPTS[uid] = FAILED_ATTEMPTS.get(uid, 0) + 1
-    if FAILED_ATTEMPTS[uid] >= 3:
+    if FAILED_ATTEMPTS[uid] >= 5:
         BANNED_USERS.add(uid)
         uname = f"@{message.from_user.username}" if message.from_user.username else message.from_user.full_name
         for uid_str, s_info in list(SESSIONS.items()):
@@ -80,7 +80,7 @@ async def register_failed_attempt(message: types.Message):
                     pass
         await message.answer("⛔ Доступ заблокирован за превышение попыток входа.")
     else:
-        left = 3 - FAILED_ATTEMPTS[uid]
+        left = 5 - FAILED_ATTEMPTS[uid]
         await message.answer(f"❌ Неверный логин или пароль. Осталось попыток: {left}.")
 
 async def try_login_with_credentials(message: types.Message, raw_creds: str) -> bool:
@@ -175,6 +175,7 @@ async def cmd_pro_mode(message: types.Message):
         return
     TEST_MODE_USERS.discard(message.from_user.id)
     await message.answer("💎 Включён боевой режим юриста (Claude Sonnet Pro).")
+
 @dp.message(F.text.regexp(r"(?i)^[A-Z]{2}\s+\d{4,10}$"))
 async def handle_direct_login(message: types.Message):
     if message.from_user.id in BANNED_USERS:
