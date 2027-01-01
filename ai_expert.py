@@ -126,6 +126,7 @@ def extract_text_from_url(url: str, title: str = "") -> str:
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
+
     params = {"descending": 1, "limit": 100, "opt_fields": "tenderID,dateModified"}
     try:
         for _ in range(30):
@@ -143,42 +144,36 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     except Exception:
         pass
 
-    m_date = re.match(r"UA-(\d{4}-\d{2}-\d{2})-", ua_id, re.IGNORECASE)
+    m_date = re.match(r"UA-(\d{4}-\d{2}-\d{2})-(\d+)-", ua_id, re.IGNORECASE)
     if m_date:
         try:
-            target_dt = datetime.datetime.fromisoformat(m_date.group(1) + "T00:00:00+02:00")
-            low_ts = target_dt.timestamp() - 86400
-            high_ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
-            for _ in range(12):
-                mid_ts = (low_ts + high_ts) / 2
-                r = requests.get(base_url, params={"offset": f"{mid_ts:.3f}", "limit": 10, "opt_fields": "tenderID,dateModified"}, timeout=10)
-                if r.status_code != 200:
-                    break
-                items = r.json().get("data") or list()
-                if not items:
-                    high_ts = mid_ts
-                    continue
-                first_dt = datetime.datetime.fromisoformat(items[0]["dateModified"]).timestamp()
-                if first_dt < target_dt.timestamp():
-                    low_ts = mid_ts
-                else:
-                    high_ts = mid_ts
-            scan_params = {"offset": f"{low_ts:.3f}", "limit": 100, "opt_fields": "tenderID"}
-            for _ in range(50):
+            day_str = m_date.group(1)
+            seq_num = int(m_date.group(2))
+            est_hour = min(23, max(0, int(seq_num / 450)))
+            target_dt = datetime.datetime.fromisoformat(f"{day_str}T{est_hour:02d}:00:00+02:00")
+
+            start_ts = target_dt.timestamp() - 10800
+            scan_params = {"offset": f"{start_ts:.3f}", "limit": 100, "opt_fields": "tenderID"}
+            for _ in range(250):
                 r = requests.get(base_url, params=scan_params, timeout=10)
                 if r.status_code != 200:
                     break
                 payload = r.json()
-                for it in (payload.get("data") or list()):
+                items = payload.get("data") or list()
+                for it in items:
                     if it.get("tenderID") == ua_id:
                         return it["id"], ""
                 nxt = payload.get("next_page", {}).get("offset")
-                if not nxt:
+                if not nxt or len(items) < 100:
                     break
                 scan_params["offset"] = nxt
         except Exception:
             pass
-    return "", f"Тендер {ua_id} закрыт в API (оборонная закупка №1275). Скиньте сюда .zip/.pdf/.docx файл — разберу!"
+
+    return "", (
+        f"Не удалось быстро найти {ua_id} в потоке API.\n"
+        f"💡 Лайфхак: скопируйте 32-значный код прямо под названием тендера на странице Prozorro (например, 13bbc466e2ee...) и отправьте его сюда — открою за 0.2 сек!"
+    )
 def doc_priority(doc: dict) -> int:
     t = (doc.get("title") or "").lower()
     if any(w in t for w in ("тендерн", "документац", "вимог", "техніч", "специфік", "додат", "догов")):
