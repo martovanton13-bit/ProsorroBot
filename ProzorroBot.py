@@ -8,14 +8,14 @@ from aiohttp import web
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.types import BufferedInputFile
 from aiogram.filters import CommandStart, Command
-from ai_expert import get_tender_full_info, ask_ai, extract_text_from_bytes, generate_docs_docx, OPENROUTER_API_KEY
+from ai_expert import get_tender_full_info, ask_ai, extract_text_from_bytes, generate_docs_docx, OPENROUTER_API_KEY, PROZORRO_LEGAL_CODE
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 OWNER_LOGIN = "AM"
-OWNER_CODE = os.getenv("OWNER_CODE", "11334466")
+OWNER_CODE = os.getenv("OWNER_CODE", "74928153")
 
 SISTER_LOGIN = "LM"
-SISTER_CODE = os.getenv("SISTER_CODE", "492751")
+SISTER_CODE = os.getenv("SISTER_CODE", "618493")
 
 SESSION_TIMEOUT_SEC = 20 * 60
 
@@ -24,6 +24,8 @@ dp = Dispatcher()
 
 LAST_CONTEXT = dict()
 TEST_MODE_USERS = set()
+FAILED_ATTEMPTS = dict()
+BANNED_USERS = set()
 AUTH_FILE = "auth_sessions.json"
 
 def load_sessions() -> dict:
@@ -47,6 +49,8 @@ def save_sessions(data: dict):
 SESSIONS = load_sessions()
 
 def check_and_touch_session(user_id: int) -> tuple[bool, str]:
+    if user_id in BANNED_USERS:
+        return False, "banned"
     uid_key = str(user_id)
     sess = SESSIONS.get(uid_key)
     if not sess:
@@ -62,49 +66,69 @@ def check_and_touch_session(user_id: int) -> tuple[bool, str]:
     save_sessions(SESSIONS)
     return True, sess.get("role", "user")
 
+async def register_failed_attempt(message: types.Message):
+    uid = message.from_user.id
+    FAILED_ATTEMPTS[uid] = FAILED_ATTEMPTS.get(uid, 0) + 1
+    if FAILED_ATTEMPTS[uid] >= 3:
+        BANNED_USERS.add(uid)
+        uname = f"@{message.from_user.username}" if message.from_user.username else message.from_user.full_name
+        for uid_str, s_info in list(SESSIONS.items()):
+            if s_info.get("role") == "owner":
+                try:
+                    await bot.send_message(int(uid_str), f"🚨 Попытка взлома! Заблокирован чужой аккаунт: {uname} (ID: {uid})")
+                except Exception:
+                    pass
+        await message.answer("⛔ Доступ заблокирован за превышение попыток входа.")
+    else:
+        left = 3 - FAILED_ATTEMPTS[uid]
+        await message.answer(f"❌ Неверный логин или пароль. Осталось попыток: {left}.")
+
 async def try_login_with_credentials(message: types.Message, raw_creds: str) -> bool:
+    uid = message.from_user.id
+    if uid in BANNED_USERS:
+        return False
+
     parts = raw_creds.strip().split()
     if len(parts) != 2:
         return False
 
     login_in = parts[0].upper()
     code_in = parts[1].strip()
-    user_id = message.from_user.id
-    user_name = message.from_user.full_name or str(user_id)
+    user_name = message.from_user.full_name or str(uid)
     now = time.time()
 
     role = None
     role_label = ""
-    if login_in == OWNER_LOGIN and code_in == OWNER_CODE:
+    if OWNER_CODE and login_in == OWNER_LOGIN and code_in == OWNER_CODE:
         role = "owner"
         role_label = "AM (Владелец)"
-    elif login_in == SISTER_LOGIN and code_in == SISTER_CODE:
+    elif SISTER_CODE and login_in == SISTER_LOGIN and code_in == SISTER_CODE:
         role = "sister"
         role_label = "LM (Сестра)"
 
     if not role:
         return False
 
-    SESSIONS[str(user_id)] = {"role": role, "last_active": now}
+    FAILED_ATTEMPTS.pop(uid, None)
+    SESSIONS[str(uid)] = {"role": role, "last_active": now}
     save_sessions(SESSIONS)
 
     if role == "sister":
         for uid_str, s_info in list(SESSIONS.items()):
-            if s_info.get("role") == "owner" and uid_str != str(user_id):
+            if s_info.get("role") == "owner" and uid_str != str(uid):
                 try:
                     await bot.send_message(int(uid_str), f"🔔 Сестра ({user_name}) вошла под логином LM.")
                 except Exception:
                     pass
 
-    engine_status = "Claude Sonnet 4 (Pro)" if (OPENROUTER_API_KEY and user_id not in TEST_MODE_USERS) else "Бесплатный Groq (Тест-режим)"
     await message.answer(
         f"✅ Доступ открыт! Профиль: {role_label}\n"
-        f"🧠 Движок: {engine_status}\n"
+        f"🧠 Движок: Claude Sonnet (Pro)\n"
         f"⏱ Сессия активна 20 минут бездействия.\n\n"
-        f"• Скиньте ссылку на тендер с Prozorro или его номер (UA-...) — сделаю полный разбор.\n"
-        f"• Напишите «сделай справки» — сформирую индивидуальный Word-файл (.docx) со всеми справками под этого заказчика + чек-лист сканов.\n"
-        f"• Киньте ваш собранный .zip архив с подписью «проверь пакет» — проверю перед подачей, чтобы не отклонили.\n"
-        f"• Переключение движка: /test (бесплатно) или /pro (Claude Sonnet 4)."
+        f"• Скиньте ссылку на тендер с Prozorro или его номер (UA-...) — сделаю полный юридический разбор.\n"
+        f"• Напишите «сделай справки» — сформирую индивидуальный Word-файл (.docx) под заказчика + чек-лист анти-отклонения.\n"
+        f"• Киньте собранный .zip архив с подписью «проверь пакет» — проверю перед подачей.\n"
+        f"• Задайте любой юридический вопрос по Prozorro — отвечу по закону и практике АМКУ."
     )
     return True
 
@@ -112,49 +136,52 @@ async def ensure_active(message: types.Message) -> bool:
     ok, reason = check_and_touch_session(message.from_user.id)
     if ok:
         return True
+    if reason == "banned":
+        return False
     if reason == "expired":
-        await message.answer("💤 Бот перешёл в пассивный режим (прошло > 20 минут).\n\n🔑 Введите логин и пароль (например: AM 11334466):")
+        await message.answer("💤 Бот перешёл в пассивный режим (прошло > 20 минут).\n\n🔑 Введите ваш логин и пароль:")
     else:
-        await message.answer("🔒 Доступ закрыт. Введите логин и пароль (например: AM 11334466):")
+        await message.answer("🔒 Доступ закрыт. Введите ваш логин и пароль:")
     return False
 
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
+    if message.from_user.id in BANNED_USERS:
+        return
     parts = message.text.split(maxsplit=1)
     creds = parts[1].strip() if len(parts) > 1 else ""
     if creds:
         if await try_login_with_credentials(message, creds):
             return
-        await message.answer("❌ Неверный логин или пароль. Формат: /start AM 11334466")
+        await register_failed_attempt(message)
         return
 
     ok, _ = check_and_touch_session(message.from_user.id)
     if ok:
-        await message.answer("✅ Сессия активна! Скиньте ссылку на тендер или документ.")
+        await message.answer("✅ Сессия активна! Скиньте ссылку на тендер, документ или задайте вопрос.")
     else:
-        await message.answer("🔒 Это закрытый рабочий бот.\n\n🔑 Введите ваш логин и пароль (например: /start AM 11334466):")
+        await message.answer("🔒 Закрытый рабочий бот. Введите логин и пароль:")
 
 @dp.message(Command("test"))
 async def cmd_test_mode(message: types.Message):
     if not await ensure_active(message):
         return
     TEST_MODE_USERS.add(message.from_user.id)
-    await message.answer("🧪 Включён **бесплатный тестовый режим** (Groq). Баланс Claude не расходуется.")
+    await message.answer("🧪 Включён тестовый режим.")
 
 @dp.message(Command("pro"))
 async def cmd_pro_mode(message: types.Message):
     if not await ensure_active(message):
         return
     TEST_MODE_USERS.discard(message.from_user.id)
-    if OPENROUTER_API_KEY:
-        await message.answer("💎 Включён **боевой режим юриста (Claude Sonnet 4)**.")
-    else:
-        await message.answer("⚠️ Ключ OPENROUTER_API_KEY ещё не добавлен на Render, поэтому бот пока работает на бесплатном Groq.")
-@dp.message(F.text.regexp(r"(?i)^(AM|LM)\s+\d{6,8}$"))
+    await message.answer("💎 Включён боевой режим юриста (Claude Sonnet Pro).")
+@dp.message(F.text.regexp(r"(?i)^[A-Z]{2}\s+\d{4,10}$"))
 async def handle_direct_login(message: types.Message):
+    if message.from_user.id in BANNED_USERS:
+        return
     if await try_login_with_credentials(message, message.text):
         return
-    await message.answer("❌ Неверный логин или пароль.")
+    await register_failed_attempt(message)
 
 @dp.message(F.document)
 async def analyze_uploaded_doc(message: types.Message):
@@ -170,7 +197,7 @@ async def analyze_uploaded_doc(message: types.Message):
     caption_low = (message.caption or "").lower()
     is_audit = any(w in caption_low for w in ("провер", "перевір", "аудит", "перед подач"))
 
-    wait_msg = await message.reply("🕵️ Провожу юридический аудит вашего архива перед подачей..." if is_audit else f"📄 Читаю {fname}...")
+    wait_msg = await message.reply("🕵️ Провожу юридический аудит архива перед подачей..." if is_audit else f"📄 Читаю {fname}...")
     buf = io.BytesIO()
     await bot.download(doc, destination=buf)
     text = await asyncio.to_thread(extract_text_from_bytes, buf.getvalue(), fname)
@@ -218,7 +245,7 @@ async def handle_generate_docs(message: types.Message):
         await wait_msg.delete()
         await message.answer_document(
             file_obj,
-            caption="✅ Индивидуальный пакет справок по требованиям ТД + чек-лист сканов в конце файла. Проверьте реквизиты и подпишите КЭП."
+            caption="✅ Индивидуальный пакет справок по требованиям ТД + чек-лист анти-отклонения в конце файла."
         )
     except Exception as e:
         await wait_msg.edit_text(f"❌ Ошибка генерации документа: {e}")
@@ -260,16 +287,25 @@ async def analyze_tender_link(message: types.Message):
 async def handle_followup_chat(message: types.Message):
     if not await ensure_active(message):
         return
+    is_test = message.from_user.id in TEST_MODE_USERS
     saved = LAST_CONTEXT.get(message.from_user.id, "")
-    wait_msg = await message.reply("💬 Считаю и проверяю по тендеру...")
-    if saved:
+    has_numbers = bool(re.search(r"\d", message.text))
+
+    if saved and has_numbers and any(w in message.text.lower() for w in ("цена", "ціна", "закуп", "маржа", "грн", "посчитай", "порахуй", "выгодно", "вигідно")):
+        wait_msg = await message.reply("💰 Считаю маржу и проверяю по условиям тендера...")
         prompt = (
-            f"КОНТЕКСТ ТЕНДЕРА:\n{saved[:20000]}\n\nСООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ:\n{message.text}\n\n"
-            f"Ответь максимально коротко. Если указана закупочная цена — посчитай себестоимость, бюджет, чистую маржу в грн и % и скажи, выгодно ли."
+            f"КОНТЕКСТ ТЕКУЩЕГО ТЕНДЕРА:\n{saved[:20000]}\n\nЗАПРОС ПОЛЬЗОВАТЕЛЯ:\n{message.text}\n\n"
+            f"Посчитай себестоимость, бюджет, чистую маржу в грн и % и скажи, выгодно ли участвовать."
         )
     else:
-        prompt = f"Вопрос: {message.text}\nОтветь коротко как тендерный специалист по Prozorro (Украина). Напомни, что можно скинуть ссылку или файл ТД."
-    reply_text = await ask_ai(prompt, test_mode=True)
+        wait_msg = await message.reply("⚖️ Отвечаю как тендерный юрист Prozorro...")
+        extra_ctx = f"\n(Справочно: если вопрос касается последнего открытого тендера, вот его данные:\n{saved[:12000]})" if saved else ""
+        prompt = (
+            f"ВОПРОС ПОЛЬЗОВАТЕЛЯ:\n{message.text}\n{extra_ctx}\n\n"
+            f"Ответь как старший тендерный юрист Украины по платформе Prozorro и Постановлению КМУ № 1178 — чётко, по существу и на языке вопроса."
+        )
+
+    reply_text = await ask_ai(prompt, test_mode=is_test, sys_override=PROZORRO_LEGAL_CODE)
     await wait_msg.delete()
     clean = reply_text.replace("**", "")
     for i in range(0, len(clean), 4000):
@@ -284,7 +320,7 @@ async def start_web_server():
 
 async def main():
     await start_web_server()
-    print("Бот-аналитик Prozorro запущен (Claude Sonnet 4 + Бесплатный тест-режим Groq)!")
+    print("Бот-аналитик Prozorro запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
