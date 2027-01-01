@@ -8,7 +8,14 @@ from aiohttp import web
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.types import BufferedInputFile
 from aiogram.filters import CommandStart, Command
-from ai_expert import get_tender_full_info, ask_ai, extract_text_from_bytes, generate_docs_docx, OPENROUTER_API_KEY, PROZORRO_LEGAL_CODE
+from ai_expert import (
+    get_tender_full_info,
+    ask_ai,
+    extract_text_from_bytes,
+    generate_docs_docx,
+    COMPANY_PROFILE,
+    PROZORRO_LEGAL_CODE,
+)
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 OWNER_LOGIN = "AM"
@@ -23,7 +30,6 @@ bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
 LAST_CONTEXT = dict()
-TEST_MODE_USERS = set()
 FAILED_ATTEMPTS = dict()
 BANNED_USERS = set()
 AUTH_FILE = "auth_sessions.json"
@@ -123,12 +129,13 @@ async def try_login_with_credentials(message: types.Message, raw_creds: str) -> 
 
     await message.answer(
         f"✅ Доступ открыт! Профиль: {role_label}\n"
-        f"🧠 Движок: Claude Sonnet (Pro)\n"
+        f"🏢 Реквизиты в базе: ФОП Мартова Лана Юріївна (проверить: /profile)\n"
+        f"⚖️ Режим: Тендерный юрист Prozorro (Claude Sonnet 5.6)\n"
         f"⏱ Сессия активна 20 минут бездействия.\n\n"
-        f"• Скиньте ссылку на тендер с Prozorro или его номер (UA-...) — сделаю полный юридический разбор.\n"
-        f"• Напишите «сделай справки» — сформирую индивидуальный Word-файл (.docx) под заказчика + чек-лист анти-отклонения.\n"
-        f"• Киньте собранный .zip архив с подписью «проверь пакет» — проверю перед подачей.\n"
-        f"• Задайте любой юридический вопрос по Prozorro — отвечу по закону и практике АМКУ."
+        f"• Скиньте ссылку на тендер с Prozorro или его номер (UA-...) — сделаю разбор и найду ловушки.\n"
+        f"• Напишите «сделай справки» — пришлю готовый Word-файл (.docx) со всеми формами + карту подачи.\n"
+        f"• Команды юриста (файлами .docx): «напиши вимогу», «обоснуй анц», «документы победителя».\n"
+        f"• Киньте ваш .zip архив с подписью «проверь пакет» — проверю перед подачей."
     )
     return True
 
@@ -162,19 +169,11 @@ async def cmd_start(message: types.Message):
     else:
         await message.answer("🔒 Закрытый рабочий бот. Введите логин и пароль:")
 
-@dp.message(Command("test"))
-async def cmd_test_mode(message: types.Message):
+@dp.message(Command("profile"))
+async def cmd_show_profile(message: types.Message):
     if not await ensure_active(message):
         return
-    TEST_MODE_USERS.add(message.from_user.id)
-    await message.answer("🧪 Включён тестовый режим.")
-
-@dp.message(Command("pro"))
-async def cmd_pro_mode(message: types.Message):
-    if not await ensure_active(message):
-        return
-    TEST_MODE_USERS.discard(message.from_user.id)
-    await message.answer("💎 Включён боевой режим юриста (Claude Sonnet Pro).")
+    await message.answer(f"🏢 Вшитые реквизиты компании:\n{COMPANY_PROFILE}")
 @dp.message(F.text.regexp(r"(?i)^[A-Z]{2}\s+\d{4,10}$"))
 async def handle_direct_login(message: types.Message):
     if message.from_user.id in BANNED_USERS:
@@ -189,11 +188,10 @@ async def analyze_uploaded_doc(message: types.Message):
         return
     doc = message.document
     fname = doc.file_name or ""
-    if not fname.lower().endswith((".pdf", ".docx", ".zip")):
-        await message.reply("⚠️ Отправьте .pdf, .docx или .zip архив.")
+    if not fname.lower().endswith((".pdf", ".docx", ".zip", ".txt")):
+        await message.reply("⚠️ Отправьте .docx, .pdf, .txt или .zip архив.")
         return
 
-    is_test = message.from_user.id in TEST_MODE_USERS
     caption_low = (message.caption or "").lower()
     is_audit = any(w in caption_low for w in ("провер", "перевір", "аудит", "перед подач"))
 
@@ -211,17 +209,17 @@ async def analyze_uploaded_doc(message: types.Message):
         audit_prompt = (
             f"ВИМОГИ ТЕНДЕРА ЗАМОВНИКА:\n{saved_tender[:22000]}\n\n"
             f"ДОКУМЕНТИ, ЯКІ ПІДГОТУВАВ УЧАСНИК ({fname}):\n{text[:22000]}\n\n"
-            f"Зроби жорсткий аудит перед подачею:\n"
+            f"Зроби жорсткий аудит перед подачею (близько 20 рядків по пунктах):\n"
             f"1. ✅ Що вже є і оформлено правильно.\n"
             f"2. ❌ Чого НЕ ВИСТАЧАЄ або де є помилки (за що тендерний комітет відхилить за п. 44 Постанови №1178).\n"
             f"3. 🎯 Вердикт: можна подавати чи треба доробити."
         )
-        analysis = await ask_ai(audit_prompt, test_mode=is_test, sys_override=audit_sys)
+        analysis = await ask_ai(audit_prompt, sys_override=audit_sys)
         header = f"🕵️ АУДИТ ПАКЕТА: {fname}\n\n"
     else:
         ctx = f"Файл: {fname}\nКомментарий: {message.caption or ''}\n\n{text[:35000]}"
         LAST_CONTEXT[message.from_user.id] = ctx
-        analysis = await ask_ai(ctx, test_mode=is_test)
+        analysis = await ask_ai(ctx)
         header = f"📌 Файл: {fname}\n\n"
 
     await wait_msg.delete()
@@ -229,23 +227,41 @@ async def analyze_uploaded_doc(message: types.Message):
     for i in range(0, len(clean), 4000):
         await message.answer(clean[i:i+4000])
 
-@dp.message(F.text.regexp(r"(?is)^(/docs|(сделай|зроби|сгенерируй|згенеруй|сформируй|сформуй|подготовь|підготуй|нужны|потрібні)\s+(справк|довідк|пакет документ))"))
+@dp.message(F.text.regexp(r"(?is)^(/docs|/demand|/anc|/winner|(сделай|зроби|сгенерируй|згенеруй|сформируй|сформуй|подготовь|підготуй|нужны|потрібні|напиши|склади|обоснуй|обґрунтуй)\s+(справк|довідк|пакет|вимог|требован|анц|аномальн|документи переможц|документы победител))"))
 async def handle_generate_docs(message: types.Message):
     if not await ensure_active(message):
         return
     saved = LAST_CONTEXT.get(message.from_user.id, "")
     if not saved:
-        await message.reply("⚠️ Сначала скиньте ссылку на тендер или его файлы, чтобы я знал, под какого заказчика делать справки.")
+        await message.reply("⚠️ Сначала скиньте ссылку на тендер или его файлы, чтобы я знал, под какого заказчика готовить документы.")
         return
-    is_test = message.from_user.id in TEST_MODE_USERS
-    wait_msg = await message.reply("📝 Изучаю все приложения ТД и формирую полный пакет справок в Word (.docx)...")
+
+    low = message.text.lower()
+    if any(w in low for w in ("вимог", "требован", "/demand")):
+        mode = "demand"
+        out_name = "Vymoga_Prozorro_st24.docx"
+        status_txt = "⚖️ Готовлю официальное требование об устранении нарушений в ТД (ст. 24)..."
+    elif any(w in low for w in ("анц", "аномальн", "/anc")):
+        mode = "anc"
+        out_name = "Obgruntuvannya_ANC.docx"
+        status_txt = "📉 Готовлю юридическое обоснование аномально низкой цены (АНЦ)..."
+    elif any(w in low for w in ("переможц", "победител", "/winner")):
+        mode = "winner"
+        out_name = "Paket_Peremozhtsia_4dni.docx"
+        status_txt = "🏆 Формирую пакет документов победителя (срок 4 рабочих дня)..."
+    else:
+        mode = "full"
+        out_name = "Paket_Dokumentiv_Martova_1178.docx"
+        status_txt = "📝 Изучаю все приложения ТД, подставляю реквизиты ФОП Мартова Л.Ю. и собираю Word-файл (.docx)..."
+
+    wait_msg = await message.reply(status_txt)
     try:
-        docx_bytes = await generate_docs_docx(saved, message.text, test_mode=is_test)
-        file_obj = BufferedInputFile(docx_bytes, filename="Paket_Dokumentiv_Prozorro_1178.docx")
+        docx_bytes = await generate_docs_docx(saved, message.text, mode=mode)
+        file_obj = BufferedInputFile(docx_bytes, filename=out_name)
         await wait_msg.delete()
         await message.answer_document(
             file_obj,
-            caption="✅ Индивидуальный пакет справок по требованиям ТД + чек-лист анти-отклонения в конце файла."
+            caption="✅ Готовый Word-документ (.docx) на ФОП Мартова Лана Юріївна! Проверьте цифры и подпишите КЭП."
         )
     except Exception as e:
         await wait_msg.edit_text(f"❌ Ошибка генерации документа: {e}")
@@ -260,7 +276,6 @@ async def analyze_tender_link(message: types.Message):
     url_match = re.search(r"(https?://\S+|UA-\d{4}-\d{2}-\d{2}-\d+-[a-zа-яё0-9]+|[a-f0-9]{32})", message.text, re.IGNORECASE)
     if not url_match:
         return
-    is_test = message.from_user.id in TEST_MODE_USERS
     wait_msg = await message.reply("⏳ Открываю тендер, вычитываю все приложения и ищу поставщиков...")
     ctx = await asyncio.to_thread(get_tender_full_info, url_match.group(1))
     if not ctx or ctx.startswith("ОШИБКА"):
@@ -273,7 +288,7 @@ async def analyze_tender_link(message: types.Message):
     t_num = m_num.group(1).strip() if m_num else ""
     t_title = m_title.group(1).strip() if m_title else ""
 
-    analysis = await ask_ai(ctx, test_mode=is_test)
+    analysis = await ask_ai(ctx)
     await wait_msg.delete()
 
     body = re.sub(r"^.*?1\.\s*💰", "1. 💰", analysis.replace("**", ""), flags=re.S).strip()
@@ -287,7 +302,6 @@ async def analyze_tender_link(message: types.Message):
 async def handle_followup_chat(message: types.Message):
     if not await ensure_active(message):
         return
-    is_test = message.from_user.id in TEST_MODE_USERS
     saved = LAST_CONTEXT.get(message.from_user.id, "")
     has_numbers = bool(re.search(r"\d", message.text))
 
@@ -295,17 +309,17 @@ async def handle_followup_chat(message: types.Message):
         wait_msg = await message.reply("💰 Считаю маржу и проверяю по условиям тендера...")
         prompt = (
             f"КОНТЕКСТ ТЕКУЩЕГО ТЕНДЕРА:\n{saved[:20000]}\n\nЗАПРОС ПОЛЬЗОВАТЕЛЯ:\n{message.text}\n\n"
-            f"Посчитай себестоимость, бюджет, чистую маржу в грн и % и скажи, выгодно ли участвовать."
+            f"Посчитай себестоимость, бюджет, чистую маржу в грн и % (учитывая статус плательщика НДС 20%) и скажи, выгодно ли участвовать (около 15–20 строк, по сути)."
         )
     else:
         wait_msg = await message.reply("⚖️ Отвечаю как тендерный юрист Prozorro...")
         extra_ctx = f"\n(Справочно: если вопрос касается последнего открытого тендера, вот его данные:\n{saved[:12000]})" if saved else ""
         prompt = (
             f"ВОПРОС ПОЛЬЗОВАТЕЛЯ:\n{message.text}\n{extra_ctx}\n\n"
-            f"Ответь как старший тендерный юрист Украины по платформе Prozorro и Постановлению КМУ № 1178 — чётко, по существу и на языке вопроса."
+            f"Ответь как старший тендерный юрист Украины по платформе Prozorro и Постановлению КМУ № 1178: информативно, по существу, около 20 строк текста (без «газеты» и без обрывов) и на языке вопроса."
         )
 
-    reply_text = await ask_ai(prompt, test_mode=is_test, sys_override=PROZORRO_LEGAL_CODE)
+    reply_text = await ask_ai(prompt, sys_override=PROZORRO_LEGAL_CODE)
     await wait_msg.delete()
     clean = reply_text.replace("**", "")
     for i in range(0, len(clean), 4000):
