@@ -43,7 +43,6 @@ def save_sessions(data: dict):
     except Exception:
         pass
 
-# Храним сессии по ключу str(user_id): {"role": "owner/sister", "last_active": timestamp}
 SESSIONS = load_sessions()
 
 def check_and_touch_session(user_id: int) -> tuple[bool, str]:
@@ -88,7 +87,6 @@ async def try_login_with_credentials(message: types.Message, raw_creds: str) -> 
     SESSIONS[str(user_id)] = {"role": role, "last_active": now}
     save_sessions(SESSIONS)
 
-    # Уведомляем активные аккаунты владельца, когда заходит сестра
     if role == "sister":
         for uid_str, s_info in list(SESSIONS.items()):
             if s_info.get("role") == "owner" and uid_str != str(user_id):
@@ -166,7 +164,24 @@ async def analyze_uploaded_doc(message: types.Message):
     for i in range(0, len(clean), 4000):
         await message.answer(clean[i:i+4000])
 
-@dp.message(F.text.regexp(r"(?i)(https?://|UA-\d{4}-\d{2}-\d{2}|[a-f0-9]{32})"))
+@dp.message(F.text.regexp(r"(?is).*(справк|довідк|пакет документ|сгенерируй|згенеруй|/docs)"))
+async def handle_generate_docs(message: types.Message):
+    if not await ensure_active(message):
+        return
+    saved = LAST_CONTEXT.get(message.from_user.id, "")
+    if not saved:
+        await message.reply("⚠️ Сначала скиньте ссылку на тендер или его файлы, чтобы я знал, под какого заказчика делать справки.")
+        return
+    wait_msg = await message.reply("📝 Формирую пакет справок по Постановлению №1178 в Word (.docx)...")
+    try:
+        docx_bytes = await generate_docs_docx(saved, message.text)
+        file_obj = BufferedInputFile(docx_bytes, filename="Dovidky_Prozorro_1178.docx")
+        await wait_msg.delete()
+        await message.answer_document(file_obj, caption="✅ Готовые справки по Постановлению №1178. Проверьте реквизиты, распечатайте и подпишите КЭП.")
+    except Exception as e:
+        await wait_msg.edit_text(f"❌ Ошибка генерации документа: {e}")
+
+@dp.message(F.text.regexp(r"(?is).*(https?://|UA-\d{4}-\d{2}-\d{2}|[a-f0-9]{32})"))
 async def analyze_tender_link(message: types.Message):
     if not await ensure_active(message):
         return
@@ -198,23 +213,6 @@ async def analyze_tender_link(message: types.Message):
     for i in range(0, len(clean), 4000):
         await message.answer(clean[i:i+4000])
 
-@dp.message(F.text.regexp(r"(?i)(справк|довідк|пакет документ|сгенерируй|згенеруй|/docs)"))
-async def handle_generate_docs(message: types.Message):
-    if not await ensure_active(message):
-        return
-    saved = LAST_CONTEXT.get(message.from_user.id, "")
-    if not saved:
-        await message.reply("⚠️ Сначала скиньте ссылку на тендер или его файлы, чтобы я знал, под какого заказчика делать справки.")
-        return
-    wait_msg = await message.reply("📝 Формирую пакет справок по Постановлению №1178 в Word (.docx)...")
-    try:
-        docx_bytes = await generate_docs_docx(saved, message.text)
-        file_obj = BufferedInputFile(docx_bytes, filename="Dovidky_Prozorro_1178.docx")
-        await wait_msg.delete()
-        await message.answer_document(file_obj, caption="✅ Готовые справки по Постановлению №1178. Проверьте реквизиты, распечатайте и подпишите КЭП.")
-    except Exception as e:
-        await wait_msg.edit_text(f"❌ Ошибка генерации документа: {e}")
-
 @dp.message(F.text)
 async def handle_followup_chat(message: types.Message):
     if not await ensure_active(message):
@@ -243,7 +241,7 @@ async def start_web_server():
 
 async def main():
     await start_web_server()
-    print("Бот-аналитик Prozorro запущен (одновременный вход AM 11334466 / LM 492751 + таймер 20 мин)!")
+    print("Бот-аналитик Prozorro запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
