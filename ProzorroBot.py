@@ -3,69 +3,148 @@ import io
 import json
 import os
 import re
+import time
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.types import BufferedInputFile
 from aiogram.filters import CommandStart
-from ai_expert import get_tender_full_info, ask_ai, extract_text_from_bytes, generate_docs_docx, SCHEME
+from ai_expert import get_tender_full_info, ask_ai, extract_text_from_bytes, generate_docs_docx
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
-INVITE_CODE = os.getenv("INVITE_CODE", "vip2026")
-ADMIN_ID = os.getenv("ADMIN_ID", "")
-GROUP_ID = os.getenv("GROUP_ID", "")
+OWNER_LOGIN = "AM"
+OWNER_CODE = os.getenv("OWNER_CODE", "11334466")
+
+SISTER_LOGIN = "LM"
+SISTER_CODE = os.getenv("SISTER_CODE", "882419")  # Временный 6-значный пароль для сестры
+
+SESSION_TIMEOUT_SEC = 20 * 60  # 20 минут бездействия -> переход в пассивный режим
 
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
 LAST_CONTEXT = dict()
-USERS_FILE = "allowed_users.json"
+AUTH_FILE = "auth_sessions.json"
 
-def load_users() -> set:
-    users = set()
-    if os.path.exists(USERS_FILE):
+def load_sessions() -> dict:
+    if os.path.exists(AUTH_FILE):
         try:
-            with open(USERS_FILE, "r", encoding="utf-8") as f:
-                users.update(json.load(f))
+            with open(AUTH_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
         except Exception:
             pass
-    for env_id in (ADMIN_ID, GROUP_ID):
-        if env_id.strip().lstrip("-").isdigit():
-            users.add(int(env_id.strip()))
-    return users
+    return {"owner": None, "sister": None}
 
-def save_users(users: set):
+def save_sessions(data: dict):
     try:
-        with open(USERS_FILE, "w", encoding="utf-8") as f:
-            json.dump(list(users), f)
+        with open(AUTH_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f)
     except Exception:
         pass
 
-ALLOWED_USERS = load_users()
+SESSIONS = load_sessions()
+
+def check_and_touch_session(user_id: int) -> tuple[bool, str]:
+    now = time.time()
+    for role in ("owner", "sister"):
+        sess = SESSIONS.get(role)
+        if sess and sess.get("user_id") == user_id:
+            if now - sess.get("last_active", 0) > SESSION_TIMEOUT_SEC:
+                SESSIONS[role] = None
+                save_sessions(SESSIONS)
+                return False, "expired"
+            sess["last_active"] = now
+            save_sessions(SESSIONS)
+            return True, role
+    return False, "unauthorized"
+
+async def try_login_with_credentials(message: types.Message, raw_creds: str) -> bool:
+    parts = raw_creds.strip().split()
+    if len(parts) != 2:
+        return False
+
+    login_in = parts[0].upper()
+    code_in = parts[1].strip()
+    user_id = message.from_user.id
+    user_name = message.from_user.full_name or str(user_id)
+    now = time.time()
+
+    role = None
+    role_label = ""
+    if login_in == OWNER_LOGIN and code_in == OWNER_CODE:
+        role = "owner"
+        role_label = "AM (Владелец)"
+    elif login_in == SISTER_LOGIN and code_in == SISTER_CODE:
+        role = "sister"
+        role_label = "LM (Сестра)"
+
+    if not role:
+        return False
+
+    old_sess = SESSIONS.get(role)
+    if old_sess and old_sess.get("user_id") != user_id:
+        try:
+            await bot.send_message(old_sess["user_id"], "🔒 Ваша сессия завершена (выполнен вход с другого аккаунта).")
+        except Exception:
+            pass
+
+    SESSIONS[role] = {"user_id": user_id, "last_active": now}
+    save_sessions(SESSIONS)
+
+    if role == "sister" and SESSIONS.get("owner"):
+        owner_id = SESSIONS["owner"].get("user_id")
+        if owner_id and owner_id != user_id:
+            try:
+                await bot.send_message(owner_id, f"🔔 Сестра ({user_name}) вошла под логином LM.")
+            except Exception:
+                pass
+
+    await message.answer(
+        f"✅ Доступ открыт! Профиль: {role_label}\n"
+        f"⏱ Сессия активна 20 минут с момента последнего сообщения, после чего бот перейдёт в пассивный режим.\n\n"
+        f"• Скиньте ссылку на тендер с Prozorro или его номер (UA-...) — дам короткий разбор с названием, номером, ценой, сроками и поставщиками.\n"
+        f"• Можно кидать архив .zip или файлы .pdf / .docx.\n"
+        f"• Напишите свою закупочную цену — посчитаю маржу.\n"
+        f"• Напишите «сделай справки на ФОП/ТОВ ...» — пришлю Word-файл (.docx)."
+    )
+    return True
+
+async def ensure_active(message: types.Message) -> bool:
+    ok, reason = check_and_touch_session(message.from_user.id)
+    if ok:
+        return True
+    if reason == "expired":
+        await message.answer(
+            "💤 Бот перешёл в пассивный режим (прошло более 20 минут бездействия).\n\n"
+            "🔑 Для продолжения введите ваш логин и пароль (например: /start AM пароль или AM пароль):"
+        )
+    else:
+        await message.answer("🔒 Доступ закрыт. Введите логин и пароль (например: /start AM пароль или AM пароль):")
+    return False
 
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
-    user_id = message.from_user.id
     parts = message.text.split(maxsplit=1)
-    code = parts[1].strip() if len(parts) > 1 else ""
-    if user_id in ALLOWED_USERS or code == INVITE_CODE:
-        if user_id not in ALLOWED_USERS:
-            ALLOWED_USERS.add(user_id)
-            save_users(ALLOWED_USERS)
-        bot_info = await bot.get_me()
-        invite_link = f"{SCHEME}t.me/{bot_info.username}?start={INVITE_CODE}"
-        await message.answer(
-            "✅ Бот готов к работе!\n\n"
-            "• Скиньте ссылку на тендер с Prozorro или его номер (UA-2026-...) — дам короткую шпаргалку: цена (с НДС/без), характеристики, подводные камни по Постановлению №1178 и поставщики.\n"
-            "• Можно кидать архив .zip или файлы .pdf / .docx.\n"
-            "• Напишите свою цену закупки — посчитаю маржу.\n"
-            "• Напишите «сделай справки на ФОП/ТОВ ...» — пришлю готовый Word-файл (.docx)!\n\n"
-            f"🔗 Ссылка для команды:\n{invite_link}"
-        )
+    creds = parts[1].strip() if len(parts) > 1 else ""
+    if creds:
+        if await try_login_with_credentials(message, creds):
+            return
+        await message.answer("❌ Неверный логин или пароль. Формат: /start AM 12345678")
+        return
+
+    ok, _ = check_and_touch_session(message.from_user.id)
+    if ok:
+        await message.answer("✅ Сессия уже активна! Скиньте ссылку на тендер или документ.")
     else:
-        await message.answer("🔒 Это закрытый бот. Перейдите по пригласительной ссылке от владельца.")
+        await message.answer("🔒 Это закрытый рабочий бот.\n\n🔑 Введите ваш логин и пароль для активации (например: /start AM пароль):")
+@dp.message(F.text.regexp(r"(?i)^(AM|LM)\s+\d{6,8}$"))
+async def handle_direct_login(message: types.Message):
+    if await try_login_with_credentials(message, message.text):
+        return
+    await message.answer("❌ Неверный логин или пароль.")
+
 @dp.message(F.document)
 async def analyze_uploaded_doc(message: types.Message):
-    if message.from_user.id not in ALLOWED_USERS:
+    if not await ensure_active(message):
         return
     doc = message.document
     fname = doc.file_name or ""
@@ -89,7 +168,7 @@ async def analyze_uploaded_doc(message: types.Message):
 
 @dp.message(F.text.regexp(r"(?i)(https?://|UA-\d{4}-\d{2}-\d{2}|[a-f0-9]{32})"))
 async def analyze_tender_link(message: types.Message):
-    if message.from_user.id not in ALLOWED_USERS:
+    if not await ensure_active(message):
         return
     if "/search/" in message.text:
         await message.reply("⚠️ Это ссылка на поиск. Откройте конкретный тендер и киньте ссылку сюда.")
@@ -111,7 +190,7 @@ async def analyze_tender_link(message: types.Message):
 
 @dp.message(F.text.regexp(r"(?i)(справк|довідк|пакет документ|сгенерируй|згенеруй|/docs)"))
 async def handle_generate_docs(message: types.Message):
-    if message.from_user.id not in ALLOWED_USERS:
+    if not await ensure_active(message):
         return
     saved = LAST_CONTEXT.get(message.from_user.id, "")
     if not saved:
@@ -128,7 +207,7 @@ async def handle_generate_docs(message: types.Message):
 
 @dp.message(F.text)
 async def handle_followup_chat(message: types.Message):
-    if message.from_user.id not in ALLOWED_USERS:
+    if not await ensure_active(message):
         return
     saved = LAST_CONTEXT.get(message.from_user.id, "")
     wait_msg = await message.reply("💬 Считаю и проверяю по тендеру...")
@@ -154,7 +233,7 @@ async def start_web_server():
 
 async def main():
     await start_web_server()
-    print("Бот-аналитик Prozorro запущен!")
+    print("Бот-аналитик Prozorro запущен (авторизация AM / LM + таймер 20 мин)!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
