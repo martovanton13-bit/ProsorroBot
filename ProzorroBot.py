@@ -15,9 +15,9 @@ OWNER_LOGIN = "AM"
 OWNER_CODE = os.getenv("OWNER_CODE", "11334466")
 
 SISTER_LOGIN = "LM"
-SISTER_CODE = os.getenv("SISTER_CODE", "882419")  # Временный 6-значный пароль для сестры
+SISTER_CODE = os.getenv("SISTER_CODE", "492751")
 
-SESSION_TIMEOUT_SEC = 20 * 60  # 20 минут бездействия -> переход в пассивный режим
+SESSION_TIMEOUT_SEC = 20 * 60
 
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
@@ -101,7 +101,7 @@ async def try_login_with_credentials(message: types.Message, raw_creds: str) -> 
     await message.answer(
         f"✅ Доступ открыт! Профиль: {role_label}\n"
         f"⏱ Сессия активна 20 минут с момента последнего сообщения, после чего бот перейдёт в пассивный режим.\n\n"
-        f"• Скиньте ссылку на тендер с Prozorro или его номер (UA-...) — дам короткий разбор с названием, номером, ценой, сроками и поставщиками.\n"
+        f"• Скиньте ссылку на тендер с Prozorro или его номер (UA-...) — дам короткий разбор с точным названием, номером, ценой, сроками и поставщиками.\n"
         f"• Можно кидать архив .zip или файлы .pdf / .docx.\n"
         f"• Напишите свою закупочную цену — посчитаю маржу.\n"
         f"• Напишите «сделай справки на ФОП/ТОВ ...» — пришлю Word-файл (.docx)."
@@ -162,7 +162,8 @@ async def analyze_uploaded_doc(message: types.Message):
     LAST_CONTEXT[message.from_user.id] = ctx
     analysis = await ask_ai(ctx)
     await wait_msg.delete()
-    clean = analysis.replace("**", "")
+    header = f"📌 Файл: {fname}\n\n"
+    clean = header + analysis.replace("**", "")
     for i in range(0, len(clean), 4000):
         await message.answer(clean[i:i+4000])
 
@@ -182,9 +183,19 @@ async def analyze_tender_link(message: types.Message):
         await wait_msg.edit_text(f"❌ {ctx}")
         return
     LAST_CONTEXT[message.from_user.id] = ctx
+
+    m_num = re.search(r"^Номер тендера:\s*(.+)$", ctx, re.M)
+    m_title = re.search(r"^Назва:\s*(.+)$", ctx, re.M)
+    t_num = m_num.group(1).strip() if m_num else ""
+    t_title = m_title.group(1).strip() if m_title else ""
+
     analysis = await ask_ai(ctx)
     await wait_msg.delete()
-    clean = analysis.replace("**", "")
+
+    body = re.sub(r"^.*?1\.\s*💰", "1. 💰", analysis.replace("**", ""), flags=re.S).strip()
+    header = f"📌 {t_title}\n🔢 {t_num}\n\n" if (t_title or t_num) else ""
+    clean = header + body
+
     for i in range(0, len(clean), 4000):
         await message.answer(clean[i:i+4000])
 
@@ -233,7 +244,7 @@ async def start_web_server():
 
 async def main():
     await start_web_server()
-    print("Бот-аналитик Prozorro запущен (авторизация AM / LM + таймер 20 мин)!")
+    print("Бот-аналитик Prozorro запущен (авторизация AM 11334466 / LM 492751 + таймер 20 мин)!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
