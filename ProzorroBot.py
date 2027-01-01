@@ -175,7 +175,6 @@ async def cmd_pro_mode(message: types.Message):
         return
     TEST_MODE_USERS.discard(message.from_user.id)
     await message.answer("💎 Включён боевой режим юриста (Claude Sonnet Pro).")
-
 @dp.message(F.text.regexp(r"(?i)^[A-Z]{2}\s+\d{4,10}$"))
 async def handle_direct_login(message: types.Message):
     if message.from_user.id in BANNED_USERS:
@@ -230,7 +229,7 @@ async def analyze_uploaded_doc(message: types.Message):
     for i in range(0, len(clean), 4000):
         await message.answer(clean[i:i+4000])
 
-@dp.message(F.text.regexp(r"(?is).*(справк|довідк|пакет документ|сгенерируй|згенеруй|/docs)"))
+@dp.message(F.text.regexp(r"(?is)^(/docs|(сделай|зроби|сгенерируй|згенеруй|сформируй|сформуй|подготовь|підготуй|нужны|потрібні)\s+(справк|довідк|пакет документ))"))
 async def handle_generate_docs(message: types.Message):
     if not await ensure_active(message):
         return
