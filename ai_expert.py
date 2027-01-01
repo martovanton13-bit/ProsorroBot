@@ -3,7 +3,6 @@ import datetime
 import io
 import os
 import re
-import urllib.parse
 import zipfile
 import requests
 import pypdf
@@ -59,14 +58,12 @@ def search_real_suppliers_web(product_query: str) -> str:
         return ""
 
     results = list()
-    q_encoded = urllib.parse.quote(f"купити оптом {short_q} Україна виробник постачальник")
+    search_url = f"{SCHEME}https://bing.com"
+    params = {"q": f"купити оптом {short_q} Україна виробник постачальник", "cc": "UA", "setlang": "uk"}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"}
 
     try:
-        r = requests.get(
-            f"https://bing.com{q_encoded}&cc=UA&setlang=uk",
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"},
-            timeout=10
-        )
+        r = requests.get(search_url, params=params, headers=headers, timeout=10)
         if r.status_code == 200:
             items = re.findall(r'<li class="b_algo"[^>]*>.*?<h2><a href="([^"]+)"[^>]*>(.*?)</a></h2>.*?(?:<p[^>]*>(.*?)</p>)?', r.text, re.S)
             for href, title, snip in items[:6]:
@@ -126,11 +123,12 @@ def extract_text_from_url(url: str, title: str = "") -> str:
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
     base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
+    browser_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
-    # 1. Быстрая проверка последних 2000 свежих обновлений
+    # 1. Быстрая проверка последних 2500 свежих обновлений в API
     params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
     try:
-        for _ in range(20):
+        for _ in range(25):
             r = requests.get(base_url, params=params, timeout=10)
             if r.status_code != 200:
                 break
@@ -145,13 +143,23 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     except Exception:
         pass
 
-    # 2. Точный старт по ISO-дате создания тендера (в API Prozorro offset — это строка вида 2026-12-27T00:00:00+02:00)
+    # 2. Поиск 32-значного ID через индекс Bing по точному номеру UA-...
+    try:
+        br = requests.get(f"{SCHEME}https://bing.com", params={"q": f'"{ua_id}"'}, headers=browser_headers, timeout=10)
+        if br.status_code == 200:
+            m_hex = re.search(r'([a-f0-9]{32})', br.text)
+            if m_hex:
+                return m_hex.group(1), ""
+    except Exception:
+        pass
+
+    # 3. Точный проход по API Prozorro с начала суток даты создания (формат UTC без знака +)
     m_date = re.match(r"UA-(\d{4}-\d{2}-\d{2})-", ua_id, re.IGNORECASE)
     if m_date:
         day_str = m_date.group(1)
-        scan_params = {"offset": f"{day_str}T00:00:00+02:00", "limit": 100, "opt_fields": "tenderID"}
+        scan_params = {"offset": f"{day_str}T00:00:00Z", "limit": 100, "opt_fields": "tenderID"}
         try:
-            for _ in range(350):  # До 35 000 записей от начала суток создания тендера
+            for _ in range(350):
                 r = requests.get(base_url, params=scan_params, timeout=10)
                 if r.status_code != 200:
                     break
@@ -168,8 +176,8 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
             pass
 
     return "", (
-        f"Не удалось найти {ua_id} в открытом потоке API (возможно, закупка закрыта по Постановлению №1275).\n"
-        f"💡 Если тендер открыт: скопируйте 32-значный код прямо под названием тендера на странице Prozorro и отправьте сюда — открою за 0.2 сек!"
+        f"Не удалось найти {ua_id} в открытом API (возможно, закупка закрытая по Постановлению №1275).\n"
+        f"💡 Отправьте 32-значный код под названием тендера на странице Prozorro — открою за 0.2 сек!"
     )
 def doc_priority(doc: dict) -> int:
     t = (doc.get("title") or "").lower()
@@ -241,6 +249,7 @@ def ask_openrouter_fallback(system_text: str, user_text: str, max_out: int = 220
         "deepseek/deepseek-chat-v3-0324:free",
     )
     headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"}
+    or_url = f"{SCHEME}openrouter.ai/api/v1/chat/completions"
     for m in free_models:
         try:
             payload = {
@@ -249,7 +258,7 @@ def ask_openrouter_fallback(system_text: str, user_text: str, max_out: int = 220
                 "temperature": 0.1,
                 "max_tokens": max_out,
             }
-            r = requests.post("https://openrouter.ai", json=payload, headers=headers, timeout=25)
+            r = requests.post(or_url, json=payload, headers=headers, timeout=25)
             if r.status_code == 200:
                 choices = r.json().get("choices") or list()
                 if choices:
