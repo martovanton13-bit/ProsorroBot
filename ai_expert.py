@@ -74,7 +74,7 @@ def search_real_suppliers_web(product_query: str) -> str:
     if not short_q:
         return ""
     results = list()
-    search_url = f"{SCHEME}https://bing.com"
+    search_url = SCHEME + "https://bing.com"
     params = {"q": f"купити оптом {short_q} Україна виробник постачальник", "cc": "UA", "setlang": "uk"}
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     try:
@@ -138,86 +138,89 @@ def extract_text_from_url(url: str, title: str = "") -> str:
     return ""
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
-    base_url = f"{SCHEME}{API_HOST}/api/2.5/tenders"
+    base_url = SCHEME + API_HOST + "/api/2.5/tenders"
     browser_headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
-        "Referer": f"{SCHEME}prozorro.gov.ua/uk/tender/{ua_id}",
-        "Origin": f"{SCHEME}prozorro.gov.ua",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/html, */*",
+        "Accept-Language": "uk-UA,uk;q=0.9,en;q=0.8",
+        "Referer": SCHEME + "prozorro.gov.ua/uk/tender/" + ua_id,
     }
 
-    portal_endpoints = [
-        ("POST", f"{SCHEME}prozorro.gov.ua/api/search/tenders", {"text": ua_id}, None),
-        ("GET", f"{SCHEME}prozorro.gov.ua/api/search/tenders", None, {"text": ua_id}),
-        ("GET", f"{SCHEME}prozorro.gov.ua/api/tenders/{ua_id}", None, None),
+    def _extract_id_from_obj(obj) -> str:
+        if isinstance(obj, dict):
+            if obj.get("tenderID") == ua_id and isinstance(obj.get("id"), str) and len(obj["id"]) == 32:
+                return obj["id"]
+            for v in obj.values():
+                res = _extract_id_from_obj(v)
+                if res:
+                    return res
+        elif isinstance(obj, list):
+            for it in obj:
+                res = _extract_id_from_obj(it)
+                if res:
+                    return res
+        return ""
+
+    portal_calls = [
+        ("POST", SCHEME + "prozorro.gov.ua/api/search/tenders", {"text": ua_id}, None),
+        ("GET", SCHEME + "prozorro.gov.ua/api/search/tenders", None, {"text": ua_id}),
+        ("GET", SCHEME + "prozorro.gov.ua/api/tenders/" + ua_id, None, None),
     ]
-    for method, ep_url, json_body, q_params in portal_endpoints:
+    for method, ep_url, j_body, q_params in portal_calls:
         try:
-            if method == "POST":
-                r = requests.post(ep_url, json=json_body, headers=browser_headers, timeout=7)
-            else:
-                r = requests.get(ep_url, params=q_params, headers=browser_headers, timeout=7)
+            r = requests.post(ep_url, json=j_body, headers=browser_headers, timeout=6) if method == "POST" else requests.get(ep_url, params=q_params, headers=browser_headers, timeout=6)
             if r.status_code == 200:
-                payload = r.json()
-                items = payload.get("data") if isinstance(payload, dict) else payload
-                if isinstance(items, dict) and items.get("id"):
-                    return items["id"], ""
-                if isinstance(items, list):
-                    for it in items:
-                        if isinstance(it, dict) and it.get("tenderID") == ua_id and it.get("id"):
-                            return it["id"], ""
-                    if items and isinstance(items[0], dict) and items[0].get("id"):
-                        return items[0]["id"], ""
+                found = _extract_id_from_obj(r.json())
+                if found:
+                    return found, ""
         except Exception:
             pass
 
-    try:
-        br = requests.get(f"{SCHEME}https://bing.com", params={"q": f'"{ua_id}"'}, headers=browser_headers, timeout=5)
-        if br.status_code == 200:
-            m_hex = re.search(r'/tenders/([a-f0-9]{32})', br.text)
-            if m_hex:
-                return m_hex.group(1), ""
-    except Exception:
-        pass
+    mirror_urls = [
+        (SCHEME + "zakupivli.pro/gov/tenders/" + ua_id, None),
+        (SCHEME + "smarttender.biz/publichni-zakupivli-prozorro/", {"q": ua_id}),
+        (SCHEME + "clarity-project.info/tenders", {"search": ua_id}),
+        (SCHEME + "https://bing.com", {"q": f'"{ua_id}"'}),
+        (SCHEME + "https://duckduckgo.com", {"q": f'"{ua_id}"'}),
+    ]
+    for m_url, m_params in mirror_urls:
+        try:
+            r = requests.get(m_url, params=m_params, headers=browser_headers, timeout=6)
+            if r.status_code == 200:
+                m_hex = re.search(r'(?:tender/|tenders/|id["\s:=]+)([a-f0-9]{32})', r.text, re.I)
+                if m_hex:
+                    return m_hex.group(1).lower(), ""
+        except Exception:
+            pass
 
-    params = {"descending": 1, "limit": 100, "opt_fields": "tenderID"}
-    try:
-        for _ in range(15):
-            r = requests.get(base_url, params=params, timeout=6)
-            if r.status_code != 200:
-                break
-            payload = r.json()
-            for it in (payload.get("data") or list()):
-                if it.get("tenderID") == ua_id:
-                    return it["id"], ""
-            nxt = payload.get("next_page", {}).get("offset")
-            if not nxt:
-                break
-            params["offset"] = nxt
-    except Exception:
-        pass
-
+    scan_configs = [{"descending": 1, "limit": 1000, "opt_fields": "tenderID"}]
     m_date = re.match(r"UA-(\d{4}-\d{2}-\d{2})-", ua_id, re.IGNORECASE)
     if m_date:
-        day_str = m_date.group(1)
-        for tz in ("+02:00", "+03:00"):
-            scan_params = {"offset": f"{day_str}T00:00:00{tz}", "limit": 100, "opt_fields": "tenderID"}
-            try:
-                for _ in range(120):
-                    r = requests.get(base_url, params=scan_params, timeout=6)
-                    if r.status_code != 200:
-                        break
-                    payload = r.json()
-                    items = payload.get("data") or list()
-                    for it in items:
-                        if it.get("tenderID") == ua_id:
-                            return it["id"], ""
-                    nxt = payload.get("next_page", {}).get("offset")
-                    if not nxt or len(items) < 100:
-                        break
-                    scan_params["offset"] = nxt
-            except Exception:
-                pass
+        try:
+            dt = datetime.date.fromisoformat(m_date.group(1))
+            dt_plus = (dt + datetime.timedelta(days=5)).isoformat()
+            scan_configs.append({"descending": 1, "offset": f"{dt_plus}T23:59:59+02:00", "limit": 1000, "opt_fields": "tenderID"})
+        except Exception:
+            pass
+
+    for cfg in scan_configs:
+        params = dict(cfg)
+        try:
+            for _ in range(35):
+                r = requests.get(base_url, params=params, timeout=7)
+                if r.status_code != 200:
+                    break
+                payload = r.json()
+                items = payload.get("data") or list()
+                for it in items:
+                    if it.get("tenderID") == ua_id:
+                        return it["id"], ""
+                nxt = payload.get("next_page", {}).get("offset")
+                if not nxt or len(items) < 100:
+                    break
+                params["offset"] = nxt
+        except Exception:
+            pass
 
     return "", f"Не удалось открыть {ua_id} по номеру. Скопируйте 32-значный код под названием тендера на странице Prozorro."
 
@@ -246,7 +249,7 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
         internal_id, err = find_uuid_by_ua_id(internal_id)
         if not internal_id:
             return f"ОШИБКА ПОИСКА: {err}"
-    resp = requests.get(f"{SCHEME}{API_HOST}/api/2.5/tenders/{internal_id}", timeout=10)
+    resp = requests.get(SCHEME + API_HOST + "/api/2.5/tenders/" + internal_id, timeout=10)
     if resp.status_code != 200:
         return f"ОШИБКА API: Не удалось открыть карточку {internal_id} (HTTP {resp.status_code})"
 
@@ -288,7 +291,7 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
 
 def get_live_claude_models() -> list[tuple[str, str]]:
     try:
-        r = requests.get(f"{SCHEME}openrouter.ai/api/v1/models", timeout=8)
+        r = requests.get(SCHEME + "openrouter.ai/api/v1/models", timeout=8)
         if r.status_code == 200:
             all_models = r.json().get("data") or list()
             sonnets = list()
@@ -318,7 +321,7 @@ def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 8000
         "HTTP-Referer": "https://prozorro.gov.ua",
         "X-Title": "ProzorroLegalBot",
     }
-    or_url = f"{SCHEME}openrouter.ai/api/v1/chat/completions"
+    or_url = SCHEME + "openrouter.ai/api/v1/chat/completions"
     all_errs = list()
 
     for model_id, label in models:
@@ -358,7 +361,7 @@ async def generate_docs_docx(tender_context: str, user_msg: str, mode: str = "fu
     today_str = datetime.date.today().strftime("%d.%m.%Y")
 
     if mode == "demand":
-        task_block = """ЗАВДАННЯ: Склади офіційну ВИМОГУ ПРО УСУНЕННЯ ПОРУШЕНЬ У ТЕНДЕРНІЙ ДОКУМЕНТАЦІЇ (за ст. 24 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) для подання через майданчик Prozorro. Знайди у ТД всі дискримінаційні або незаконні вимоги та обґрунтуй їх незаконність із посиланням на статті Закону та практику АМКУ."""
+        task_block = """ЗАВДАННЯ: Склади офіційну ВИМОГУ ПРО УСУННЯ ПОРУШЕНЬ У ТЕНДЕРНІЙ ДОКУМЕНТАЦІЇ (за ст. 24 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) для подання через майданчик Prozorro. Знайди у ТД всі дискримінаційні або незаконні вимоги та обґрунтуй їх незаконність із посиланням на статті Закону та практику АМКУ."""
     elif mode == "anc":
         task_block = """ЗАВДАННЯ: Склади офіційне ОБҐРУНТУВАННЯ АНОМАЛЬНО НИЗЬКОЇ ЦІНИ (АНЦ) (за ст. 1, ст. 29 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) для завантаження протягом 1 робочого дня після аукціону. Включи юридичне обґрунтування можливості поставки за зниженою ціною та таблицю калькуляції ціни."""
     elif mode == "winner":
