@@ -49,7 +49,6 @@ PROZORRO_LEGAL_CODE = (
     "13) ДОГОВІР ТА П. 19 № 1178: штрафи (0,1%/день, 7% за непоставку), відстрочка оплати, підстави зміни ціни.\n"
     "14) АРИФМЕТИКА ТА ПДВ: учасник є платником ПДВ (ІПН 369870436170), тому ціни вказуй з урахуванням ПДВ 20% (якщо закупівля не звільнена від ПДВ); ціна за одиницю * кількість має точно дорівнювати загальній сумі до копійки."
 )
-
 SYSTEM_PROMPT = (
     f"{PROZORRO_LEGAL_CODE}\n\n"
     "ПРАВИЛА ФОРМАТУ ТА ТОЧНОСТІ:\n"
@@ -76,7 +75,7 @@ def search_real_suppliers_web(product_query: str) -> str:
     if not short_q:
         return ""
     results = list()
-    search_url = SCHEME + "https://bing.com" + "/search"
+    search_url = SCHEME + "https://bing.com"
     params = {"q": f"купити оптом {short_q} Україна виробник постачальник", "cc": "UA", "setlang": "uk"}
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     try:
@@ -138,7 +137,6 @@ def extract_text_from_url(url: str, title: str = "") -> str:
     except Exception:
         pass
     return ""
-
 def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     ua_id = normalize_ua_id(ua_id)
     base_url = SCHEME + API_HOST + "/api/2.5/tenders"
@@ -183,8 +181,8 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
         (SCHEME + "zakupivli.pro/gov/tenders/" + ua_id, None),
         (SCHEME + "smarttender.biz/publichni-zakupivli-prozorro/", {"q": ua_id}),
         (SCHEME + "clarity-project.info/tenders", {"search": ua_id}),
-        (SCHEME + "https://bing.com" + "/search", {"q": f'"{ua_id}"'}),
-        (SCHEME + "https://duckduckgo.com" + "/html/", {"q": f'"{ua_id}"'}),
+        (SCHEME + "https://bing.com", {"q": f'"{ua_id}"'}),
+        (SCHEME + "https://duckduckgo.com", {"q": f'"{ua_id}"'}),
     ]
     for m_url, m_params in mirror_urls:
         try:
@@ -242,7 +240,6 @@ def _fetch_single_doc(doc: dict) -> str:
     if extracted.strip():
         return f"\n--- ДОКУМЕНТ: {d_title} ---\n{extracted[:15000]}\n"
     return ""
-
 def get_tender_full_info(tender_id_or_url: str) -> str:
     raw = normalize_ua_id(tender_id_or_url)
     m = re.search(r"(UA-\d{4}-\d{2}-\d{2}-\d+-[a-z0-9]+|[a-f0-9]{32})", raw, re.IGNORECASE)
@@ -376,7 +373,7 @@ def _register_cyrillic_font() -> str:
             except Exception:
                 pass
     try:
-        font_url = SCHEME + "github.com" + "/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSans.ttf"
+        font_url = SCHEME + "https://github.com"
         r = requests.get(font_url, timeout=8)
         if r.status_code == 200 and len(r.content) > 50000:
             with open("DejaVuSans.ttf", "wb") as f:
@@ -418,7 +415,7 @@ async def generate_docs_pdf(tender_context: str, user_msg: str, mode: str = "ful
     today_str = datetime.date.today().strftime("%d.%m.%Y")
 
     if mode == "demand":
-        task_block = "ЗАВДАННЯ: Склади офіційну ВИМОГУ ПРО УСУНЕННЯ ПОРУШЕНЬ У ТЕНДЕРНІЙ ДОКУМЕНТАЦІЇ (за ст. 24 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) виключно за даними цього тендера."
+        task_block = "ЗАВДАННЯ: Склади офіційну ВИМОГУ ПРО УСУННЯ ПОРУШЕНЬ У ТЕНДЕРНІЙ ДОКУМЕНТАЦІЇ (за ст. 24 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) виключно за даними цього тендера."
     elif mode == "anc":
         task_block = "ЗАВДАННЯ: Склади офіційне ОБҐРУНТУВАННЯ АНОМАЛЬНО НИЗЬКОЇ ЦІНИ (АНЦ) (за ст. 1, ст. 29 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) виключно за позиціями цього тендера."
     elif mode == "winner":
