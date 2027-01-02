@@ -71,7 +71,6 @@ def check_and_touch_session(user_id: int) -> tuple[bool, str]:
     sess["last_active"] = now
     save_sessions(SESSIONS)
     return True, sess.get("role", "user")
-
 async def register_failed_attempt(message: types.Message):
     uid = message.from_user.id
     FAILED_ATTEMPTS[uid] = FAILED_ATTEMPTS.get(uid, 0) + 1
@@ -88,6 +87,7 @@ async def register_failed_attempt(message: types.Message):
     else:
         left = 5 - FAILED_ATTEMPTS[uid]
         await message.answer(f"❌ Неверный логин или пароль. Осталось попыток: {left}.")
+
 async def try_login_with_credentials(message: types.Message, raw_creds: str) -> bool:
     uid = message.from_user.id
     if uid in BANNED_USERS:
@@ -128,13 +128,13 @@ async def try_login_with_credentials(message: types.Message, raw_creds: str) -> 
 
     await message.answer(
         f"✅ Доступ открыт! Профиль: {role_label}\n"
-        f"🏢 Реквизиты: ФОП Мартова Лана Юріївна (/profile)\n"
-        f"⚖️ Режим: Тендерный юрист Prozorro\n\n"
-        f"• Скиньте ссылку на тендер / номер UA-... / файл ТД — разберу и найду ловушки.\n"
-        f"• Напишите «сделай справки» — пришлю готовый PDF (.pdf) со всеми формами + карту подачи.\n"
-        f"• Команды юриста в PDF: «напиши вимогу», «обоснуй анц», «документы победителя».\n"
-        f"• Киньте .zip архив с подписью «проверь пакет» — проверю перед подачей.\n"
-        f"• Справка по всем командам: /help"
+        f"🏢 Реквизиты в базе: ФОП Мартова Лана Юріївна (проверить: /profile)\n"
+        f"⚖️ Режим: Тендерный юрист Prozorro (Claude Sonnet 5.6)\n"
+        f"⏱ Сессия активна 20 минут бездействия.\n\n"
+        f"• Скиньте ссылку на тендер с Prozorro или его номер (UA-...) — сделаю разбор и найду ловушки.\n"
+        f"• Напишите «сделай справки» — пришлю готовый PDF-файл (.pdf) со всеми формами + карту подачи.\n"
+        f"• Команды юриста (файлами .pdf): «напиши вимогу», «обоснуй анц», «документы победителя».\n"
+        f"• Киньте ваш .zip архив с подписью «проверь пакет» — проверю перед подачей."
     )
     return True
 
@@ -167,23 +167,6 @@ async def cmd_start(message: types.Message):
         await message.answer("✅ Сессия активна! Скиньте ссылку на тендер, документ или задайте вопрос.")
     else:
         await message.answer("🔒 Закрытый рабочий бот. Введите логин и пароль:")
-
-@dp.message(Command("help"))
-async def cmd_help(message: types.Message):
-    if not await ensure_active(message):
-        return
-    await message.answer(
-        "📋 ЧТО УМЕЕТ БОТ-ЮРИСТ PROZORRO:\n\n"
-        "1️⃣ Разбор тендера: скиньте ссылку, номер UA-... или файл ТД (.pdf/.docx/.zip).\n"
-        "2️⃣ Готовые документы в PDF:\n"
-        "• «сделай справки» (можно дописать: цена 150000 грн с НДС, товар ...)\n"
-        "• «напиши вимогу» — требование убрать дискриминацию (ст. 24)\n"
-        "• «обоснуй анц» — обоснование аномально низкой цены (1 раб. день)\n"
-        "• «документы победителя» — пакет победителя (4 раб. дня)\n"
-        "3️⃣ Аудит пакета: киньте .zip архив с подписью «проверь пакет».\n"
-        "4️⃣ Калькулятор маржи: напишите цену закупки и бюджет.\n"
-        "5️⃣ /profile — реквизиты ФОП Мартова Л.Ю."
-    )
 
 @dp.message(Command("profile"))
 async def cmd_show_profile(message: types.Message):
@@ -233,7 +216,6 @@ async def analyze_uploaded_doc(message: types.Message):
         analysis = await ask_ai(audit_prompt, sys_override=audit_sys)
         header = f"🕵️ АУДИТ ПАКЕТА: {fname}\n\n"
     else:
-        LAST_CONTEXT.pop(message.from_user.id, None)
         ctx = f"Файл: {fname}\nКомментарий: {message.caption or ''}\n\n{text[:35000]}"
         LAST_CONTEXT[message.from_user.id] = ctx
         analysis = await ask_ai(ctx)
@@ -257,33 +239,31 @@ async def handle_generate_docs(message: types.Message):
     if any(w in low for w in ("вимог", "требован", "/demand")):
         mode = "demand"
         out_name = "Vymoga_Prozorro_st24.pdf"
-        status_txt = "⚖️ Готовлю официальное требование в PDF (ст. 24)..."
+        status_txt = "⚖️ Готовлю официальное требование об устранении нарушений в ТД (ст. 24)..."
     elif any(w in low for w in ("анц", "аномальн", "/anc")):
         mode = "anc"
         out_name = "Obgruntuvannya_ANC.pdf"
-        status_txt = "📉 Готовлю обоснование аномально низкой цены в PDF..."
+        status_txt = "📉 Готовлю юридическое обоснование аномально низкой цены (АНЦ)..."
     elif any(w in low for w in ("переможц", "победител", "/winner")):
         mode = "winner"
         out_name = "Paket_Peremozhtsia_4dni.pdf"
-        status_txt = "🏆 Формирую пакет документов победителя в PDF (4 рабочих дня)..."
+        status_txt = "🏆 Формирую пакет документов победителя (срок 4 рабочих дня)..."
     else:
         mode = "full"
         out_name = "Paket_Dokumentiv_Martova_1178.pdf"
-        status_txt = "📝 Изучаю приложения ТД, проверяю недостающие данные и собираю PDF-пакет на ФОП Мартова Л.Ю...."
+        status_txt = "📝 Изучаю все приложения ТД, подставляю реквизиты ФОП Мартова Л.Ю. и собираю PDF..."
 
     wait_msg = await message.reply(status_txt)
     try:
-        pdf_bytes, missing_note = await generate_docs_pdf(saved, message.text, mode=mode)
+        pdf_bytes, missing_notes = await generate_docs_pdf(saved, message.text, mode=mode)
         file_obj = BufferedInputFile(pdf_bytes, filename=out_name)
         await wait_msg.delete()
         await message.answer_document(
             file_obj,
-            caption="✅ Готовый PDF-пакет на ФОП Мартова Лана Юріївна! Проверьте данные и подпишите КЭП."
+            caption="✅ Готовый PDF-пакет на ФОП Мартова Лана Юріївна! Открывается на любом ПК и телефоне."
         )
-        if missing_note.strip():
-            clean_note = missing_note.replace("**", "").strip()
-            for i in range(0, len(clean_note), 4000):
-                await message.answer(clean_note[i:i+4000])
+        if missing_notes:
+            await message.answer(f"❓ Уточнения юриста для 100% заполнения:\n\n{missing_notes[:3500]}")
     except Exception as e:
         await wait_msg.edit_text(f"❌ Ошибка генерации PDF: {e}")
 
@@ -302,7 +282,6 @@ async def analyze_tender_link(message: types.Message):
     if not ctx or ctx.startswith("ОШИБКА"):
         await wait_msg.edit_text(f"❌ {ctx}")
         return
-    LAST_CONTEXT.pop(message.from_user.id, None)
     LAST_CONTEXT[message.from_user.id] = ctx
 
     m_num = re.search(r"^Номер тендера:\s*(.+)$", ctx, re.M)
@@ -331,14 +310,14 @@ async def handle_followup_chat(message: types.Message):
         wait_msg = await message.reply("💰 Считаю маржу и проверяю по условиям тендера...")
         prompt = (
             f"КОНТЕКСТ ТЕКУЩЕГО ТЕНДЕРА:\n{saved[:20000]}\n\nЗАПРОС ПОЛЬЗОВАТЕЛЯ:\n{message.text}\n\n"
-            f"Посчитай себестоимость, бюджет, чистую маржу в грн и % (учитывая статус плательщика НДС 20%) и скажи, выгодно ли участвовать (около 15–20 строк, по сути). Если для точного расчёта не хватает данных — прямо укажи, чего не хватает."
+            f"Посчитай себестоимость, бюджет, чистую маржу в грн и % (учитывая статус плательщика НДС 20%) и скажи, выгодно ли участвовать (около 15–20 строк, по сути)."
         )
     else:
         wait_msg = await message.reply("⚖️ Отвечаю как тендерный юрист Prozorro...")
-        extra_ctx = f"\n(Данные текущего открытого тендера:\n{saved[:12000]})" if saved else ""
+        extra_ctx = f"\n(Справочно: если вопрос касается последнего открытого тендера, вот его данные:\n{saved[:12000]})" if saved else ""
         prompt = (
             f"ВОПРОС ПОЛЬЗОВАТЕЛЯ:\n{message.text}\n{extra_ctx}\n\n"
-            f"Ответь как старший тендерный юрист Украины по платформе Prozorro и Постановлению КМУ № 1178: информативно, по существу, около 20 строк текста и на языке вопроса. Если для точного ответа не хватает деталей тендера или товара — прямо напиши, какие данные нужно уточнить."
+            f"Ответь как старший тендерный юрист Украины по платформе Prozorro и Постановлению КМУ № 1178: информативно, по существу, около 20 строк текста (без «газеты» и без обрывов) и на языке вопроса."
         )
 
     reply_text = await ask_ai(prompt, sys_override=PROZORRO_LEGAL_CODE)
