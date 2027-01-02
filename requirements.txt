@@ -3,4 +3,4 @@ aiohttp
 requests
 pypdf
 python-docx
-fpdf2
+reportlab
