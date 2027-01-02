@@ -462,4 +462,24 @@ async def generate_docs_pdf(tender_context: str, user_msg: str, mode: str = "ful
 
     doc_prompt = PROZORRO_LEGAL_CODE + "\n\n" + task_block + "\n\n"
     doc_prompt += "РЕКВІЗИТИ УЧАСНИКА:\n" + COMPANY_PROFILE + "\n\n"
-    doc_prompt += "ДОДАТКОВІ ВКАЗІВКИ / ЦІНИ КОРИСТУВАЧА:\n" + user_msg + "\n\n"
+    doc_prompt += (
+        f"Поточна дата: {today_str}.\n"
+        "Готуй документи лише за наданими даними. Не вигадуй відсутні реквізити, ціни, дати чи вимоги. "
+        "Якщо даних бракує, переліч їх між маркерами ===ПИТАННЯ_ДЛЯ_ЧАТУ=== "
+        "і ===КІНЕЦЬ_ПИТАНЬ===. Після цього розмісти текст документів; починай кожен новий документ "
+        "з окремого рядка ===НОВИЙ_ДОКУМЕНТ===.\n"
+    )
+    user_prompt = (
+        "КОНТЕКСТ ТЕНДЕРА:\n"
+        + tender_context
+        + "\n\nДОДАТКОВІ ВКАЗІВКИ / ЦІНИ КОРИСТУВАЧА:\n"
+        + user_msg
+    )
+
+    generated_text, model_info = await asyncio.to_thread(
+        call_claude_openrouter, doc_prompt, user_prompt, 8000
+    )
+    if not generated_text.strip():
+        raise RuntimeError(f"Не вдалося отримати текст документів: {model_info}")
+
+    return _parse_and_build_pdf(generated_text)

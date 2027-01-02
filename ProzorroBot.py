@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import logging
 import os
 import re
 import time
@@ -16,6 +17,8 @@ from ai_expert import (
     COMPANY_PROFILE,
     PROZORRO_LEGAL_CODE,
 )
+
+logger = logging.getLogger(__name__)
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 OWNER_LOGIN = "AM"
@@ -264,8 +267,9 @@ async def handle_generate_docs(message: types.Message):
         )
         if missing_notes:
             await message.answer(f"❓ Уточнения юриста для 100% заполнения:\n\n{missing_notes[:3500]}")
-    except Exception as e:
-        await wait_msg.edit_text(f"❌ Ошибка генерации PDF: {e}")
+    except Exception:
+        logger.exception("PDF generation failed")
+        await wait_msg.edit_text("❌ Не удалось подготовить PDF. Попробуйте ещё раз позже.")
 
 @dp.message(F.text.regexp(r"(?is).*(https?://|UA-\d{4}-\d{2}-\d{2}|[a-f0-9]{32})"))
 async def analyze_tender_link(message: types.Message):
