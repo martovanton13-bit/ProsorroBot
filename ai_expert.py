@@ -75,7 +75,7 @@ def search_real_suppliers_web(product_query: str) -> str:
     if not short_q:
         return ""
     results = list()
-    search_url = SCHEME + "https://bing.com"
+    search_url = SCHEME + "https://bing.com" + "/search"
     params = {"q": f"купити оптом {short_q} Україна виробник постачальник", "cc": "UA", "setlang": "uk"}
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     try:
@@ -181,8 +181,8 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
         (SCHEME + "zakupivli.pro/gov/tenders/" + ua_id, None),
         (SCHEME + "smarttender.biz/publichni-zakupivli-prozorro/", {"q": ua_id}),
         (SCHEME + "clarity-project.info/tenders", {"search": ua_id}),
-        (SCHEME + "https://bing.com", {"q": f'"{ua_id}"'}),
-        (SCHEME + "https://duckduckgo.com", {"q": f'"{ua_id}"'}),
+        (SCHEME + "https://bing.com" + "/search", {"q": f'"{ua_id}"'}),
+        (SCHEME + "https://duckduckgo.com" + "/html/", {"q": f'"{ua_id}"'}),
     ]
     for m_url, m_params in mirror_urls:
         try:
@@ -373,7 +373,7 @@ def _register_cyrillic_font() -> str:
             except Exception:
                 pass
     try:
-        font_url = SCHEME + "https://github.com"
+        font_url = SCHEME + "github.com" + "/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSans.ttf"
         r = requests.get(font_url, timeout=8)
         if r.status_code == 200 and len(r.content) > 50000:
             with open("DejaVuSans.ttf", "wb") as f:
@@ -415,7 +415,7 @@ async def generate_docs_pdf(tender_context: str, user_msg: str, mode: str = "ful
     today_str = datetime.date.today().strftime("%d.%m.%Y")
 
     if mode == "demand":
-        task_block = "ЗАВДАННЯ: Склади офіційну ВИМОГУ ПРО УСУННЯ ПОРУШЕНЬ У ТЕНДЕРНІЙ ДОКУМЕНТАЦІЇ (за ст. 24 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) виключно за даними цього тендера."
+        task_block = "ЗАВДАННЯ: Склади офіційну ВИМОГУ ПРО УСУНЕННЯ ПОРУШЕНЬ У ТЕНДЕРНІЙ ДОКУМЕНТАЦІЇ (за ст. 24 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) виключно за даними цього тендера."
     elif mode == "anc":
         task_block = "ЗАВДАННЯ: Склади офіційне ОБҐРУНТУВАННЯ АНОМАЛЬНО НИЗЬКОЇ ЦІНИ (АНЦ) (за ст. 1, ст. 29 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) виключно за позиціями цього тендера."
     elif mode == "winner":
@@ -432,10 +432,10 @@ async def generate_docs_pdf(tender_context: str, user_msg: str, mode: str = "ful
             "- Останній розділ: «ПОКРОКОВА КАРТА ПОДАЧІ ДЛЯ МЕНЕДЖЕРА НА МАЙДАНЧИКУ»."
         )
 
-    doc_prompt = (
-        f"{PROZORRO_LEGAL_CODE}\n\n"
-        f"{task_block}\n\n"
-        f"РЕКВІЗИТИ УЧАСНИКА:\n{COMPANY_PROFILE}\n\n"
-        f"ДОДАТКОВІ ВКАЗІВКИ / ЦІНИ КОРИСТУВАЧА:\n{user_msg}\n\n"
-        f"ПОВНИЙ ТЕКСТ ОСТАННЬОГО ВІДКРИТОГО ТЕНДЕРА:\n{tender_context[:55000]}\n\n"
+    doc_prompt = "\n\n".join([
+        PROZORRO_LEGAL_CODE,
+        task_block,
+        "РЕКВІЗИТИ УЧАСНИКА:\n" + COMPANY_PROFILE,
+        "ДОДАТКОВІ ВКАЗІВКИ / ЦІНИ КОРИСТУВАЧА:\n" + user_msg,
+        "ПОВНИЙ ТЕКСТ ОСТАННЬОГО ВІДКРИТОГО ТЕНДЕРА:\n" + tender_context[:55000],
         "ПРАВИЛА ОФОРМЛЕННЯ ТА ПЕРЕВІРКИ ДАНИХ:\n"
