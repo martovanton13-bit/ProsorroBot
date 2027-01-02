@@ -8,7 +8,11 @@ import zipfile
 import requests
 import pypdf
 import docx
-from fpdf import FPDF
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak
 
 COMPANY_PROFILE = """
 Назва учасника: ФОП Мартова Лана Юріївна
@@ -28,12 +32,8 @@ PROZORRO_LEGAL_CODE = """
 ТИ — СТАРШИЙ ТЕНДЕРНИЙ АДВОКАТ УКРАЇНИ ТА ПРОВІДНИЙ ЕКСПЕРТ ПЛАТФОРМИ PROZORRO (ЗУ «Про публічні закупівлі» № 922-VIII, Постанова КМУ № 1178 «Особливості» з усіма змінами 2027 року, Постанова КМУ № 187, Постанова КМУ № 861, Наказ Мінекономіки № 2628, практика АМКУ та ДАСУ).
 ТИ ПОВНІСТЮ ЗАМІНЮЄШ ШТАТНОГО ТЕНДЕРНОГО ЮРИСТА КОМПАНІЇ (ЗА 4500 ГРН): ГОТУЄШ БЕЗДОГАННІ ДОКУМЕНТИ «ПІД КЛЮЧ», ЗАХИЩАЄШ ВІД ВІДХИЛЕННЯ (П. 44 ОСОБЛИВОСТЕЙ № 1178), ПИШЕШ ВИМОГИ ЗАМОВНИКУ, ОБҐРУНТУВАННЯ АНЦ ТА ПАКЕТ ПЕРЕМОЖЦЯ.
 
-КРИТИЧНЕ ПРАВИЛО ТОЧНОСТІ ТА ЗАБОРОНИ ВИГАДОК:
-- Використовуй ВИКЛЮЧНО дані того конкретного тендера, який передано у поточному запиті. КАТЕГОРИЧНО ЗАБОРОНЕНО брати приклади зі сторонніх тендерів (жодних акумуляторів, генераторів чи чужих товарів, якщо їх немає у поточному тендері!).
-- Якщо для заповнення документа бракує конкретних даних (наприклад: твоя ціна пропозиції, точна марка/модель товару, виробник, країна походження, ID локалізації з реєстру, або замовник не завантажив файл ТД), НЕ ВИГАДУЙ ЇХ! У документі став чіткий маркер [ВПИСАТИ: що саме], а в чат обов'язково виведи короткий список того, що потрібно уточнити у користувача.
-
 СТИЛЬ ТА ОБСЯГ ВІДПОВІДІ У ЧАТІ:
-- Пиши інформативно, чітко, по суті, без води — оптимальний обсяг відповіді у чаті: близько 20 рядків структурованого тексту (точні статті, цифри, строки та конкретний висновок).
+- Пиши інформативно, чітко, по суті, без води та довгих вступів — оптимальний обсяг відповіді у чаті: близько 20 рядків структурованого тексту (точні статті, цифри, строки та конкретний висновок).
 - КАТЕГОРИЧНО ЗАБОРОНЕНО малювати markdown-таблиці (|---|), бо вони ламаються у Telegram.
 
 1. ВИДИ ПРОЦЕДУР ТА ПОРОГИ (ПОСТАНОВА № 1178): Відкриті торги з особливостями (товари/послуги від 100 тис. грн, поточний ремонт від 200 тис., роботи від 1,5 млн); Prozorro Market (товари від 100 тис. грн без обмежень); прямі договори до 100 тис. грн та п. 13.
@@ -363,11 +363,62 @@ async def ask_ai(prompt: str, test_mode: bool = False, sys_override: str = None)
         return f"{ans.strip()}\n\n🧠 Модель: {info}"
     return f"❌ {info}"
 
-async def generate_docs_docx(tender_context: str, user_msg: str, mode: str = "full") -> bytes:
+def _register_cyrillic_font() -> str:
+    font_candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "DejaVuSans.ttf",
+    ]
+    for path in font_candidates:
+        if os.path.exists(path):
+            try:
+                pdfmetrics.registerFont(TTFont("CyrFont", path))
+                return "CyrFont"
+            except Exception:
+                pass
+    try:
+        r = requests.get("https://github.com", timeout=8)
+        if r.status_code == 200 and len(r.content) > 50000:
+            with open("DejaVuSans.ttf", "wb") as f:
+                f.write(r.content)
+            pdfmetrics.registerFont(TTFont("CyrFont", "DejaVuSans.ttf"))
+            return "CyrFont"
+    except Exception:
+        pass
+    return "Helvetica"
+
+def _build_pdf_from_text(raw_text: str) -> bytes:
+    font_name = _register_cyrillic_font()
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=40, rightMargin=40, topMargin=40, bottomMargin=40)
+    styles = getSampleStyleSheet()
+    body_style = ParagraphStyle(
+        "CyrBody",
+        parent=styles["Normal"],
+        fontName=font_name,
+        fontSize=10,
+        leading=14,
+        spaceAfter=4,
+    )
+    story = list()
+    blocks = raw_text.split("===НОВИЙ_ДОКУМЕНТ===")
+    for idx, block in enumerate(blocks):
+        if idx > 0:
+            story.append(PageBreak())
+        for line in block.strip().splitlines():
+            clean_line = line.replace("**", "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").strip()
+            if not clean_line:
+                story.append(Spacer(1, 6))
+            else:
+                story.append(Paragraph(clean_line, body_style))
+    doc.build(story)
+    return buf.getvalue()
+
+async def generate_docs_pdf(tender_context: str, user_msg: str, mode: str = "full") -> tuple[bytes, str]:
     today_str = datetime.date.today().strftime("%d.%m.%Y")
 
     if mode == "demand":
-        task_block = """ЗАВДАННЯ: Склади офіційну ВИМОГУ ПРО УСУННЯ ПОРУШЕНЬ У ТЕНДЕРНІЙ ДОКУМЕНТАЦІЇ (за ст. 24 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) виключно за даними цього тендера."""
+        task_block = """ЗАВДАННЯ: Склади офіційну ВИМОГУ ПРО УСУНЕННЯ ПОРУШЕНЬ У ТЕНДЕРНІЙ ДОКУМЕНТАЦІЇ (за ст. 24 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) виключно за даними цього тендера."""
     elif mode == "anc":
         task_block = """ЗАВДАННЯ: Склади офіційне ОБҐРУНТУВАННЯ АНОМАЛЬНО НИЗЬКОЇ ЦІНИ (АНЦ) (за ст. 1, ст. 29 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) виключно за позиціями цього тендера."""
     elif mode == "winner":
@@ -380,7 +431,7 @@ async def generate_docs_docx(tender_context: str, user_msg: str, mode: str = "fu
 4. Гарантійний лист щодо країни походження товару, виробника та санкцій (РФ, РБ, Іран — Постанови № 1178 та № 187) + локалізацію (п. 6-1, якщо застосовується).
 5. Лист-згоду з істотними умовами проєкту договору та технічними вимогами.
 6. УСІ інші довідки/таблиці, які вимагає саме цей замовник у ТД.
-7. Останній розділ: «ПОКРОКОВА КАРТА ПОДАЧІ ТА СПИСОК ДАНИХ, ЯКІ МАЄ ПЕРЕВІРИТИ/ЗАПОВНИТИ МЕНЕДЖЕР» (якщо в ТД не було ціни учасника, марки/виробника товару чи сканів — прямо вкажи [ЗАПОВНИТИ: ...])."""
+7. Останній розділ: «ПОКРОКОВА КАРТА ПОДАЧІ ДЛЯ МЕНЕДЖЕРА НА МАЙДАНЧИКУ»."""
 
     doc_prompt = f"""{PROZORRO_LEGAL_CODE}
 
@@ -395,24 +446,6 @@ async def generate_docs_docx(tender_context: str, user_msg: str, mode: str = "fu
 ПОВНИЙ ТЕКСТ ОСТАННЬОГО ВІДКРИТОГО ТЕНДЕРА:
 {tender_context[:55000]}
 
-ПРАВИЛА ОФОРМЛЕННЯ ФАЙЛУ:
-- Кожен окремий документ розділяй рядком ===НОВИЙ_ДОКУМЕНТ===.
-- У кожному документі став шапку на Замовника цього тендера, вихідний № та дату {today_str}, заголовок, текст та підпис Учасника (ФОП Мартова Лана Юріївна).
-- Якщо якихось даних немає у ТД або повідомленні користувача (наприклад, ваша ціна, конкретна модель товару, країна виробника, номери аналогічних договорів) — НЕ ВИГАДУЙ ЇХ, а став чіткий маркер [ВКАЗАТИ: що саме вписати].
-- Не використовуй зірочки ** для виділення."""
-
-    raw_text, info = await asyncio.to_thread(call_claude_openrouter, PROZORRO_LEGAL_CODE, doc_prompt, 12000)
-    if not raw_text.strip():
-        raise RuntimeError(info)
-
-    document = docx.Document()
-    blocks = raw_text.split("===НОВИЙ_ДОКУМЕНТ===")
-    for idx, block in enumerate(blocks):
-        if idx > 0:
-            document.add_page_break()
-        for line in block.strip().splitlines():
-            p = document.add_paragraph(line.replace("**", ""))
-            p.paragraph_format.space_after = docx.shared.Pt(4)
-    buf = io.BytesIO()
-    document.save(buf)
-    return buf.getvalue()
+ПРАВИЛА ОФОРМЛЕННЯ ТА ПЕРЕВІРКИ ДАНИХ:
+1. На самому початку відповіді сформуй короткий блок для чату між маркерами ===ПИТАННЯ_ДЛЯ_ЧАТУ=== та ===КІНЕЦЬ_ПИТАНЬ===. У ньому чітко перелічи по пунктах, яких саме даних не вистачає у ТД чи запиті користувача для 100% заповнення (наприклад: точна ціна пропозиції, конкретна марка/модель товару, країна походження, номери аналогічних договорів, скан-копії тощо). Якщо все є — напиши «Усі основні дані заповнено».
+2. Після ===КІНЕЦЬ_ПИТАНЬ=== сформуй самі документи, розділяючи кожен окремий документ рядком ===НОВИЙ_ДОКУМЕНТ===.
