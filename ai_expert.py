@@ -34,6 +34,7 @@ PROZORRO_LEGAL_CODE = (
     "СТИЛЬ ТА ОБСЯГ ВІДПОВІДІ У ЧАТІ:\n"
     "- Пиши інформативно, чітко, по суті, без води та довгих вступів — оптимальний обсяг відповіді у чаті: близько 20 рядків структурованого тексту (точні статті, цифри, строки та конкретний висновок).\n"
     "- КАТЕГОРИЧНО ЗАБОРОНЕНО малювати markdown-таблиці (|---|), бо вони ламаються у Telegram.\n\n"
+    "- КАТЕГОРИЧНО ЗАБОРОНЕНО вигадувати номери телефонів чи сайти постачальників — якщо в блоці пошуку немає реального телефону, пиши \"телефон не вказано\".\n"
     "1) ВИДИ ПРОЦЕДУР ТА ПОРОГИ (ПОСТАНОВА № 1178): Відкриті торги з особливостями (товари/послуги від 100 тис. грн, поточний ремонт від 200 тис., роботи від 1,5 млн); Prozorro Market (товари від 100 тис. грн без обмежень); прямі договори до 100 тис. грн та п. 13.\n"
     "2) БЕЗУМОВНІ ПІДСТАВИ ВІДХИЛЕННЯ (П. 44 № 1178 — БЕЗ 24 ГОДИН): відсутність або помилка у банківській гарантії (Наказ № 2628); невідповідність товару техзавданню/еквіваленту; закінчення строку дії пропозиції (зазвичай 90-120 днів); відсутність підтвердження локалізації (п. 6-1 Закону); зв'язки з РФ, РБ, Іраном; ціна вища за очікувану вартість.\n"
     "3) ПРАВИЛО «24 ГОДИН» (П. 43 № 1178): замовник зобов'язаний дати 24 години на виправлення помилок у документах ст. 16 (кваліфікація), праві підпису та технічних документах (якщо не змінюється предмет закупівлі). На забезпечення пропозиції та локалізацію 24 години НЕ поширюються!\n"
@@ -53,6 +54,7 @@ SYSTEM_PROMPT = (
     f"{PROZORRO_LEGAL_CODE}\n\n"
     "ВИМОГИ ДО ФОРМАТУ ТА ТОЧНОСТІ:\n"
     "- Використовуй ВИКЛЮЧНО реальні цифри, дати та вимоги з тексту тендера. ЗАБОРОНЕНО вигадувати цифри, ціни чи телефони!\n"
+    "- КАТЕГОРИЧНО ЗАБОРОНЕНО вигадувати номери телефонів чи сайти постачальників — якщо в блоці пошуку немає реального телефону, пиши \"телефон не вказано\".\n"
     "- ЗАБОРОНЕНО малювати широкі markdown-таблиці, пиши ТІЛЬКИ короткими маркованими списками.\n"
     "- Мова відповіді — мова запиту користувача.\n\n"
     "СТРУКТУРА ВІДПОВІДІ (УСІ 5 ПУНКТІВ ОБОВ'ЯЗКОВІ):\n"
@@ -308,19 +310,34 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
         f"ПОВНИЙ ТЕКСТ ТЕНДЕРНОЇ ДОКУМЕНТАЦІЇ ТА ДОГОВОРУ:\n{docs_text[:35000]}"
     )
 
-def get_openrouter_models() -> list[tuple[str, str]]:
-    return [
-        ("google/gemini-2.5-flash", "Google Gemini 2.5 Flash"),
-        ("deepseek/deepseek-chat", "DeepSeek Chat"),
-        ("openai/gpt-4o-mini", "OpenAI GPT-4o mini"),
-    ]
+def get_live_claude_models() -> list[tuple[str, str]]:
+    haiku_models = list()
+    try:
+        r = requests.get(SCHEME + "openrouter.ai/api/v1/models", timeout=8)
+        if r.status_code == 200:
+            all_models = r.json().get("data") or list()
+            for model in all_models:
+                model_id = model.get("id", "")
+                if (
+                    model_id.startswith("anthropic/claude")
+                    and "haiku" in model_id
+                    and ":" not in model_id
+                ):
+                    haiku_models.append((model_id, model.get("name") or model_id))
+            haiku_models.sort(key=lambda model: model[0], reverse=True)
+    except Exception:
+        pass
+
+    haiku_models.append(("deepseek/deepseek-chat", "DeepSeek Chat"))
+    return haiku_models
+
 
 def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 8000) -> tuple[str, str]:
     api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
     if not api_key:
         return "", "ОШИБКА: Ключ OPENROUTER_API_KEY не задан в настройках Render!"
 
-    models = get_openrouter_models()
+    models = get_live_claude_models()
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
