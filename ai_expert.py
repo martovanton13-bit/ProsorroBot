@@ -137,129 +137,6 @@ def extract_text_from_url(url: str, title: str = "") -> str:
     except Exception:
         pass
     return ""
-
-def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
-    ua_id = normalize_ua_id(ua_id)
-    base_url = SCHEME + API_HOST + "/api/2.5/tenders"
-    browser_headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/html, */*",
-        "Accept-Language": "uk-UA,uk;q=0.9,en;q=0.8",
-        "Referer": SCHEME + "prozorro.gov.ua/uk/tender/" + ua_id,
-    }
-
-    def _verify_candidate_uuid(cand_id: str) -> bool:
-        if not cand_id or len(cand_id) != 32:
-            return False
-        try:
-            vr = requests.get(f"{base_url}/{cand_id}", timeout=5)
-            if vr.status_code == 200:
-                v_tid = (vr.json().get("data") or {}).get("tenderID", "")
-                return normalize_ua_id(v_tid).upper() == ua_id.upper()
-        except Exception:
-            pass
-        return False
-
-    def _extract_id_from_obj(obj) -> str:
-        if isinstance(obj, dict):
-            if normalize_ua_id(str(obj.get("tenderID", ""))).upper() == ua_id.upper():
-                cid = str(obj.get("id", "")).lower()
-                if len(cid) == 32:
-                    return cid
-            for v in obj.values():
-                res = _extract_id_from_obj(v)
-                if res:
-                    return res
-        elif isinstance(obj, list):
-            for it in obj:
-                res = _extract_id_from_obj(it)
-                if res:
-                    return res
-        return ""
-
-    portal_calls = [
-        ("POST", SCHEME + "prozorro.gov.ua/api/search/tenders", {"text": ua_id}, None),
-        ("GET", SCHEME + "prozorro.gov.ua/api/search/tenders", None, {"text": ua_id}),
-        ("GET", SCHEME + "prozorro.gov.ua/api/tenders/" + ua_id, None, None),
-    ]
-    for method, ep_url, j_body, q_params in portal_calls:
-        try:
-            r = requests.post(ep_url, json=j_body, headers=browser_headers, timeout=6) if method == "POST" else requests.get(ep_url, params=q_params, headers=browser_headers, timeout=6)
-            if r.status_code == 200:
-                found = _extract_id_from_obj(r.json())
-                if found and _verify_candidate_uuid(found):
-                    return found, ""
-        except Exception:
-            pass
-
-    mirror_urls = [
-        (SCHEME + "zakupivli.pro/gov/tenders/" + ua_id, None),
-        (SCHEME + "smarttender.biz/publichni-zakupivli-prozorro/", {"q": ua_id}),
-        (SCHEME + "clarity-project.info/tenders", {"search": ua_id}),
-        (SCHEME + "www.bing." + "com/search", {"q": f'"{ua_id}"'}),
-        (SCHEME + "html.duckduckgo." + "com/html/", {"q": f'"{ua_id}"'}),
-    ]
-    checked_hex = set()
-    for m_url, m_params in mirror_urls:
-        try:
-            r = requests.get(m_url, params=m_params, headers=browser_headers, timeout=6)
-            if r.status_code == 200:
-                for cand in re.findall(r'([a-f0-9]{32})', r.text, re.I):
-                    c_low = cand.lower()
-                    if c_low not in checked_hex:
-                        checked_hex.add(c_low)
-                        if _verify_candidate_uuid(c_low):
-                            return c_low, ""
-        except Exception:
-            pass
-
-    scan_configs = [{"descending": 1, "limit": 1000, "opt_fields": "tenderID"}]
-    m_date = re.match(r"UA-(\d{4}-\d{2}-\d{2})-", ua_id, re.IGNORECASE)
-    if m_date:
-        try:
-            dt = datetime.date.fromisoformat(m_date.group(1))
-            dt_plus = (dt + datetime.timedelta(days=5)).isoformat()
-            scan_configs.append({"descending": 1, "offset": f"{dt_plus}T23:59:59+02:00", "limit": 1000, "opt_fields": "tenderID"})
-        except Exception:
-            pass
-
-    for cfg in scan_configs:
-        params = dict(cfg)
-        try:
-            for _ in range(40):
-                r = requests.get(base_url, params=params, timeout=7)
-                if r.status_code != 200:
-                    break
-                payload = r.json()
-                items = payload.get("data") or list()
-                for it in items:
-                    if normalize_ua_id(str(it.get("tenderID", ""))).upper() == ua_id.upper():
-                        return it["id"], ""
-                nxt = payload.get("next_page", {}).get("offset")
-                if not nxt or len(items) < 100:
-                    break
-                params["offset"] = nxt
-        except Exception:
-            pass
-
-    return "", f"Не удалось открыть {ua_id} по номеру. Скопируйте 32-значный код под названием тендера на странице Prozorro."
-
-def doc_priority(doc: dict) -> int:
-    t = (doc.get("title") or "").lower()
-    if any(w in t for w in ("тендерн", "документац", "вимог", "техніч", "специфік", "додат", "догов")):
-        return 0
-    return 1
-
-def _fetch_single_doc(doc: dict) -> str:
-    d_title = doc.get("title", "Документ")
-    d_url = doc.get("url", "")
-    if not d_url:
-        return ""
-    extracted = extract_text_from_url(d_url, d_title)
-    if extracted.strip():
-        return f"\n--- ДОКУМЕНТ: {d_title} ---\n{extracted[:15000]}\n"
-    return ""
-
 def get_tender_full_info(tender_id_or_url: str) -> str:
     raw = normalize_ua_id(tender_id_or_url)
     m = re.search(r"(UA-\d{4}-\d{2}-\d{2}-\d+-[a-z0-9]+|[a-f0-9]{32})", raw, re.IGNORECASE)
@@ -431,6 +308,16 @@ def _build_pdf_from_text(raw_text: str) -> bytes:
     doc.build(story)
     return buf.getvalue()
 
+def _parse_and_build_pdf(raw_text: str) -> tuple[bytes, str]:
+    missing_notes = ""
+    docs_body = raw_text
+    m_q = re.search(r"===ПИТАННЯ_ДЛЯ_ЧАТУ===(.*?)===КІНЕЦЬ_ПИТАНЬ===", raw_text, re.S)
+    if m_q:
+        missing_notes = m_q.group(1).strip().replace("**", "")
+        docs_body = raw_text[m_q.end():].strip()
+    pdf_bytes = _build_pdf_from_text(docs_body)
+    return pdf_bytes, missing_notes
+
 async def generate_docs_pdf(tender_context: str, user_msg: str, mode: str = "full") -> tuple[bytes, str]:
     today_str = datetime.date.today().strftime("%d.%m.%Y")
 
@@ -452,8 +339,214 @@ async def generate_docs_pdf(tender_context: str, user_msg: str, mode: str = "ful
             "- Останній розділ: «ПОКРОКОВА КАРТА ПОДАЧІ ДЛЯ МЕНЕДЖЕРА НА МАЙДАНЧИКУ»."
         )
 
-    doc_prompt = PROZORRO_LEGAL_CODE + "\n\n" + task_block + "\n\n"
-    doc_prompt += "РЕКВІЗИТИ УЧАСНИКА:\n" + COMPANY_PROFILE + "\n\n"
-    doc_prompt += "ДОДАТКОВІ ВКАЗІВКИ / ЦІНИ КОРИСТУВАЧА:\n" + user_msg + "\n\n"
-    doc_prompt += "ПОВНИЙ ТЕКСТ ОСТАННЬОГО ВІДКРИТОГО ТЕНДЕРА:\n" + tender_context[:55000] + "\n\n"
-    doc_prompt += "ВИМОГИ ДО ОФОРМЛЕННЯ ТА ПЕРЕВІРКИ ДАНИХ:\n"
+    doc_prompt = (
+        f"{PROZORRO_LEGAL_CODE}\n\n{task_block}\n\n"
+        f"РЕКВІЗИТИ УЧАСНИКА:\n{COMPANY_PROFILE}\n\n"
+        f"ДОДАТКОВІ ВКАЗІВКИ / ЦІНИ КОРИСТУВАЧА:\n{user_msg}\n\n"
+def get_tender_full_info(tender_id_or_url: str) -> str:
+    raw = normalize_ua_id(tender_id_or_url)
+    m = re.search(r"(UA-\d{4}-\d{2}-\d{2}-\d+-[a-z0-9]+|[a-f0-9]{32})", raw, re.IGNORECASE)
+    if not m:
+        return "ОШИБКА ПОИСКА: Не увидел номер тендера (UA-2026-...) в сообщении."
+    internal_id = m.group(1)
+    if internal_id.upper().startswith("UA-"):
+        internal_id, err = find_uuid_by_ua_id(internal_id)
+        if not internal_id:
+            return f"ОШИБКА ПОИСКА: {err}"
+    resp = requests.get(SCHEME + API_HOST + "/api/2.5/tenders/" + internal_id, timeout=10)
+    if resp.status_code != 200:
+        return f"ОШИБКА API: Не удалось открыть карточку {internal_id} (HTTP {resp.status_code})"
+
+    data = resp.json().get("data", {})
+    val = data.get("value", {})
+    vat = "з ПДВ" if val.get("valueAddedTaxIncluded") else "без ПДВ"
+    title = data.get("title", "Без назви")
+    end_date = data.get("tenderPeriod", {}).get("endDate", "Не вказано")
+    enq_date = data.get("enquiryPeriod", {}).get("endDate", "Не вказано")
+
+    items_list = data.get("items") or list()
+    items_text = ""
+    for idx, i in enumerate(items_list, 1):
+        deliv_end = i.get("deliveryDate", {}).get("endDate", "")[:10]
+        cpv = i.get("classification", {}).get("id", "")
+        items_text += f"{idx}. {i.get('description', '')} (ДК {cpv}) — {i.get('quantity', '')} {i.get('unit', {}).get('name', '')} | Поставка до: {deliv_end or 'див. ТД'}\n"
+
+    sorted_docs = sorted(data.get("documents") or list(), key=doc_priority)[:10]
+    search_basis = items_list[0].get("description", title) if items_list else title
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        future_sup = pool.submit(search_real_suppliers_web, search_basis)
+        future_docs = [pool.submit(_fetch_single_doc, d) for d in sorted_docs]
+        live_suppliers = future_sup.result()
+        docs_text = "".join(f.result() for f in future_docs)
+
+    return (
+        f"Номер тендера: {data.get('tenderID')}\n"
+        f"Замовник: {data.get('procuringEntity', {}).get('name', 'Невідомо')}\n"
+        f"Назва: {title}\n"
+        f"Опис: {data.get('description', '')}\n"
+        f"Бюджет замовника: {val.get('amount', 0)} {val.get('currency', 'UAH')} ({vat})\n"
+        f"Кінцевий строк подання пропозицій: {end_date}\n"
+        f"Період уточнень до: {enq_date}\n\n"
+        f"ПОЗИЦІЇ ЗАКУПІВЛІ:\n{items_text}\n"
+        f"ЖИВИЙ ПОШУК ПОСТАЧАЛЬНИКІВ В УКРАЇНІ:\n{live_suppliers or 'Не знайдено через швидкий пошук'}\n\n"
+        f"ПОВНИЙ ТЕКСТ ТЕНДЕРНОЇ ДОКУМЕНТАЦІЇ ТА ДОГОВОРУ:\n{docs_text[:60000]}"
+    )
+
+def get_live_claude_models() -> list[tuple[str, str]]:
+    try:
+        r = requests.get(SCHEME + "openrouter.ai/api/v1/models", timeout=8)
+        if r.status_code == 200:
+            all_models = r.json().get("data") or list()
+            sonnets = list()
+            for m in all_models:
+                mid = m.get("id", "")
+                if mid.startswith("anthropic/claude") and "sonnet" in mid and ":" not in mid:
+                    sonnets.append((mid, m.get("name") or mid))
+            if sonnets:
+                sonnets.sort(key=lambda x: x[0], reverse=True)
+                return sonnets[:4]
+    except Exception:
+        pass
+    return [
+        ("anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6"),
+        ("anthropic/claude-sonnet-5", "Claude Sonnet 5"),
+        ("anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5"),
+    ]
+
+def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 8000) -> tuple[str, str]:
+    api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        return "", "ОШИБКА: Ключ OPENROUTER_API_KEY не задан в настройках Render!"
+
+    models = get_live_claude_models()
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://prozorro.gov.ua",
+        "X-Title": "ProzorroLegalBot",
+    }
+    or_url = SCHEME + "openrouter.ai/api/v1/chat/completions"
+    all_errs = list()
+
+    for model_id, label in models:
+        try:
+            payload = {
+                "model": model_id,
+                "messages": [{"role": "system", "content": system_text}, {"role": "user", "content": user_text}],
+                "temperature": 0.05,
+                "max_tokens": max_out,
+                "reasoning": {"effort": "low"},
+            }
+            r = requests.post(or_url, json=payload, headers=headers, timeout=60)
+            if r.status_code == 200:
+                choices = r.json().get("choices") or list()
+                if choices:
+                    txt = choices[0].get("message", {}).get("content", "")
+                    if txt.strip():
+                        return txt, label
+            else:
+                err_msg = f"[{model_id}] HTTP {r.status_code}: {r.text[:140]}"
+                all_errs.append(err_msg)
+                print(f"OPENROUTER ERROR: {err_msg}")
+        except Exception as e:
+            all_errs.append(f"[{model_id}] {e}")
+            continue
+
+    return "", "ОШИБКА OPENROUTER:\n" + "\n".join(all_errs[:2])
+
+async def ask_ai(prompt: str, test_mode: bool = False, sys_override: str = None) -> str:
+    sys_prompt = sys_override or SYSTEM_PROMPT
+    ans, info = await asyncio.to_thread(call_claude_openrouter, sys_prompt, prompt, 8000)
+    if ans.strip():
+        return f"{ans.strip()}\n\n🧠 Модель: {info}"
+    return f"❌ {info}"
+
+def _register_cyrillic_font() -> str:
+    font_candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "DejaVuSans.ttf",
+    ]
+    for path in font_candidates:
+        if os.path.exists(path):
+            try:
+                pdfmetrics.registerFont(TTFont("CyrFont", path))
+                return "CyrFont"
+            except Exception:
+                pass
+    try:
+        font_url = SCHEME + "github." + "com/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSans.ttf"
+        r = requests.get(font_url, timeout=8)
+        if r.status_code == 200 and len(r.content) > 50000:
+            with open("DejaVuSans.ttf", "wb") as f:
+                f.write(r.content)
+            pdfmetrics.registerFont(TTFont("CyrFont", "DejaVuSans.ttf"))
+            return "CyrFont"
+    except Exception:
+        pass
+    return "Helvetica"
+
+def _build_pdf_from_text(raw_text: str) -> bytes:
+    font_name = _register_cyrillic_font()
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=40, rightMargin=40, topMargin=40, bottomMargin=40)
+    styles = getSampleStyleSheet()
+    body_style = ParagraphStyle(
+        "CyrBody",
+        parent=styles["Normal"],
+        fontName=font_name,
+        fontSize=10,
+        leading=14,
+        spaceAfter=4,
+    )
+    story = list()
+    blocks = raw_text.split("===НОВИЙ_ДОКУМЕНТ===")
+    for idx, block in enumerate(blocks):
+        if idx > 0:
+            story.append(PageBreak())
+        for line in block.strip().splitlines():
+            clean_line = line.replace("**", "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").strip()
+            if not clean_line:
+                story.append(Spacer(1, 6))
+            else:
+                story.append(Paragraph(clean_line, body_style))
+    doc.build(story)
+    return buf.getvalue()
+
+def _parse_and_build_pdf(raw_text: str) -> tuple[bytes, str]:
+    missing_notes = ""
+    docs_body = raw_text
+    m_q = re.search(r"===ПИТАННЯ_ДЛЯ_ЧАТУ===(.*?)===КІНЕЦЬ_ПИТАНЬ===", raw_text, re.S)
+    if m_q:
+        missing_notes = m_q.group(1).strip().replace("**", "")
+        docs_body = raw_text[m_q.end():].strip()
+    pdf_bytes = _build_pdf_from_text(docs_body)
+    return pdf_bytes, missing_notes
+
+async def generate_docs_pdf(tender_context: str, user_msg: str, mode: str = "full") -> tuple[bytes, str]:
+    today_str = datetime.date.today().strftime("%d.%m.%Y")
+
+    if mode == "demand":
+        task_block = "ЗАВДАННЯ: Склади офіційну ВИМОГУ ПРО УСУНЕННЯ ПОРУШЕНЬ У ТЕНДЕРНІЙ ДОКУМЕНТАЦІЇ (за ст. 24 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) виключно за даними цього тендера."
+    elif mode == "anc":
+        task_block = "ЗАВДАННЯ: Склади офіційне ОБҐРУНТУВАННЯ АНОМАЛЬНО НИЗЬКОЇ ЦІНИ (АНЦ) (за ст. 1, ст. 29 ЗУ «Про публічні закупівлі» та Постановою КМУ № 1178) виключно за позиціями цього тендера."
+    elif mode == "winner":
+        task_block = "ЗАВДАННЯ: Склади повний ПАКЕТ ДОКУМЕНТІВ ПЕРЕМОЖЦЯ (для завантаження у 4-денний строк після оприлюднення наміру укласти договір за п. 47 Постанови КМУ № 1178) виключно під цей тендер."
+    else:
+        task_block = (
+            "ЗАВДАННЯ: Склади ПОВНИЙ ПАКЕТ ДОКУМЕНТІВ «ПІД КЛЮЧ» українською мовою СТРОГО за вимогами, товарами та додатками ТІЛЬКИ ЦЬОГО КОНКРЕТНОГО ТЕНДЕРА (заборонено підставляти сторонні товари чи шаблони з інших закупівель):\n"
+            "- Реєстр документів тендерної пропозиції.\n"
+            "- Форму «Тендерна пропозиція» та «Технічну специфікацію / Порівняльну таблицю» (один-в-один за позиціями та кількістю цього тендера, із зазначенням строку дії пропозиції з ТД та ПДВ 20%).\n"
+            "- Довідку про відсутність підстав для відмови за п. 47 Постанови КМУ № 1178 (пп. 1-13).\n"
+            "- Гарантійний лист щодо країни походження товару, виробника та санкцій (РФ, РБ, Іран — Постанови № 1178 та № 187) + локалізацію (п. 6-1, якщо застосовується).\n"
+            "- Лист-згоду з істотними умовами проєкту договору та технічними вимогами.\n"
+            "- УСІ інші довідки/таблиці, які вимагає саме цей замовник у ТД.\n"
+            "- Останній розділ: «ПОКРОКОВА КАРТА ПОДАЧІ ДЛЯ МЕНЕДЖЕРА НА МАЙДАНЧИКУ»."
+        )
+
+    doc_prompt = (
+        f"{PROZORRO_LEGAL_CODE}\n\n{task_block}\n\n"
+        f"РЕКВІЗИТИ УЧАСНИКА:\n{COMPANY_PROFILE}\n\n"
+        f"ДОДАТКОВІ ВКАЗІВКИ / ЦІНИ КОРИСТУВАЧА:\n{user_msg}\n\n"
+        f"ПОВНИЙ ТЕКСТ ОСТАННЬОГО ВІДКРИТОГО ТЕНДЕРА:\n{tender_context[:55000]}\n\n"
