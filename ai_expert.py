@@ -305,28 +305,14 @@ def get_tender_full_info(tender_id_or_url: str) -> str:
         f"Період уточнень до: {enq_date}\n\n"
         f"ПОЗИЦІЇ ЗАКУПІВЛІ:\n{items_text}\n"
         f"ЖИВИЙ ПОШУК ПОСТАЧАЛЬНИКІВ В УКРАЇНІ:\n{live_suppliers or 'Не знайдено через швидкий пошук'}\n\n"
-        f"ПОВНИЙ ТЕКСТ ТЕНДЕРНОЇ ДОКУМЕНТАЦІЇ ТА ДОГОВОРУ:\n{docs_text[:60000]}"
+        f"ПОВНИЙ ТЕКСТ ТЕНДЕРНОЇ ДОКУМЕНТАЦІЇ ТА ДОГОВОРУ:\n{docs_text[:35000]}"
     )
 
-def get_live_claude_models() -> list[tuple[str, str]]:
-    try:
-        r = requests.get(SCHEME + "openrouter.ai/api/v1/models", timeout=8)
-        if r.status_code == 200:
-            all_models = r.json().get("data") or list()
-            sonnets = list()
-            for m in all_models:
-                mid = m.get("id", "")
-                if mid.startswith("anthropic/claude") and "sonnet" in mid and ":" not in mid:
-                    sonnets.append((mid, m.get("name") or mid))
-            if sonnets:
-                sonnets.sort(key=lambda x: x[0], reverse=True)
-                return sonnets[:4]
-    except Exception:
-        pass
+def get_openrouter_models() -> list[tuple[str, str]]:
     return [
-        ("anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6"),
-        ("anthropic/claude-sonnet-5", "Claude Sonnet 5"),
-        ("anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5"),
+        ("google/gemini-2.5-flash", "Google Gemini 2.5 Flash"),
+        ("deepseek/deepseek-chat", "DeepSeek Chat"),
+        ("openai/gpt-4o-mini", "OpenAI GPT-4o mini"),
     ]
 
 def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 8000) -> tuple[str, str]:
@@ -334,7 +320,7 @@ def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 8000
     if not api_key:
         return "", "ОШИБКА: Ключ OPENROUTER_API_KEY не задан в настройках Render!"
 
-    models = get_live_claude_models()
+    models = get_openrouter_models()
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -351,7 +337,6 @@ def call_claude_openrouter(system_text: str, user_text: str, max_out: int = 8000
                 "messages": [{"role": "system", "content": system_text}, {"role": "user", "content": user_text}],
                 "temperature": 0.05,
                 "max_tokens": max_out,
-                "reasoning": {"effort": "low"},
             }
             r = requests.post(or_url, json=payload, headers=headers, timeout=60)
             if r.status_code == 200:
