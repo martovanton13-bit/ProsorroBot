@@ -49,7 +49,6 @@ PROZORRO_LEGAL_CODE = (
     "13) ДОГОВІР ТА П. 19 № 1178: штрафи (0,1%/день, 7% за непоставку), відстрочка оплати, підстави зміни ціни.\n"
     "14) АРИФМЕТИКА ТА ПДВ: учасник є платником ПДВ (ІПН 369870436170), тому ціни вказуй з урахуванням ПДВ 20% (якщо закупівля не звільнена від ПДВ); ціна за одиницю * кількість має точно дорівнювати загальній сумі до копійки."
 )
-
 SYSTEM_PROMPT = (
     f"{PROZORRO_LEGAL_CODE}\n\n"
     "ВИМОГИ ДО ФОРМАТУ ТА ТОЧНОСТІ:\n"
@@ -149,10 +148,24 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
         "Referer": SCHEME + "prozorro.gov.ua/uk/tender/" + ua_id,
     }
 
+    def _verify_candidate_uuid(cand_id: str) -> bool:
+        if not cand_id or len(cand_id) != 32:
+            return False
+        try:
+            vr = requests.get(f"{base_url}/{cand_id}", timeout=5)
+            if vr.status_code == 200:
+                v_tid = (vr.json().get("data") or {}).get("tenderID", "")
+                return normalize_ua_id(v_tid).upper() == ua_id.upper()
+        except Exception:
+            pass
+        return False
+
     def _extract_id_from_obj(obj) -> str:
         if isinstance(obj, dict):
-            if obj.get("tenderID") == ua_id and isinstance(obj.get("id"), str) and len(obj["id"]) == 32:
-                return obj["id"]
+            if normalize_ua_id(str(obj.get("tenderID", ""))).upper() == ua_id.upper():
+                cid = str(obj.get("id", "")).lower()
+                if len(cid) == 32:
+                    return cid
             for v in obj.values():
                 res = _extract_id_from_obj(v)
                 if res:
@@ -174,7 +187,7 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
             r = requests.post(ep_url, json=j_body, headers=browser_headers, timeout=6) if method == "POST" else requests.get(ep_url, params=q_params, headers=browser_headers, timeout=6)
             if r.status_code == 200:
                 found = _extract_id_from_obj(r.json())
-                if found:
+                if found and _verify_candidate_uuid(found):
                     return found, ""
         except Exception:
             pass
@@ -186,13 +199,17 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
         (SCHEME + "www.bing." + "com/search", {"q": f'"{ua_id}"'}),
         (SCHEME + "html.duckduckgo." + "com/html/", {"q": f'"{ua_id}"'}),
     ]
+    checked_hex = set()
     for m_url, m_params in mirror_urls:
         try:
             r = requests.get(m_url, params=m_params, headers=browser_headers, timeout=6)
             if r.status_code == 200:
-                m_hex = re.search(r'(?:tender/|tenders/|id["\s:=]+)([a-f0-9]{32})', r.text, re.I)
-                if m_hex:
-                    return m_hex.group(1).lower(), ""
+                for cand in re.findall(r'([a-f0-9]{32})', r.text, re.I):
+                    c_low = cand.lower()
+                    if c_low not in checked_hex:
+                        checked_hex.add(c_low)
+                        if _verify_candidate_uuid(c_low):
+                            return c_low, ""
         except Exception:
             pass
 
@@ -209,14 +226,14 @@ def find_uuid_by_ua_id(ua_id: str) -> tuple[str, str]:
     for cfg in scan_configs:
         params = dict(cfg)
         try:
-            for _ in range(35):
+            for _ in range(40):
                 r = requests.get(base_url, params=params, timeout=7)
                 if r.status_code != 200:
                     break
                 payload = r.json()
                 items = payload.get("data") or list()
                 for it in items:
-                    if it.get("tenderID") == ua_id:
+                    if normalize_ua_id(str(it.get("tenderID", ""))).upper() == ua_id.upper():
                         return it["id"], ""
                 nxt = payload.get("next_page", {}).get("offset")
                 if not nxt or len(items) < 100:
