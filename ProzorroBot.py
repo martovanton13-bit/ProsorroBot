@@ -14,6 +14,7 @@ from ai_expert import (
     ask_ai,
     extract_text_from_bytes,
     generate_docs_pdf,
+    check_document_readiness,
     COMPANY_PROFILE,
     PROZORRO_LEGAL_CODE,
 )
@@ -33,6 +34,7 @@ bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
 LAST_CONTEXT = dict()
+PENDING_DOCS = dict()
 FAILED_ATTEMPTS = dict()
 BANNED_USERS = set()
 AUTH_FILE = "auth_sessions.json"
@@ -221,6 +223,7 @@ async def analyze_uploaded_doc(message: types.Message):
     else:
         ctx = f"Файл: {fname}\nКомментарий: {message.caption or ''}\n\n{text[:35000]}"
         LAST_CONTEXT[message.from_user.id] = ctx
+        PENDING_DOCS.pop(message.from_user.id, None)
         analysis = await ask_ai(ctx)
         header = f"📌 Файл: {fname}\n\n"
 
@@ -229,7 +232,101 @@ async def analyze_uploaded_doc(message: types.Message):
     for i in range(0, len(clean), 4000):
         await message.answer(clean[i:i+4000])
 
-@dp.message(F.text.regexp(r"(?is)^(/docs|/demand|/anc|/winner|(сделай|зроби|сгенерируй|згенеруй|сформируй|сформуй|подготовь|підготуй|нужны|потрібні|напиши|склади|обоснуй|обґрунтуй)\s+(справк|довідк|пакет|вимог|требован|анц|аномальн|документи переможц|документы победител))"))
+def _format_document_questions(readiness: dict) -> str:
+    parts = ["⚖️ Перед подготовкой полного пакета уточню данные:"]
+    questions = readiness.get("questions", [])
+    if questions:
+        parts.append("\n❓ Вопросы:")
+        parts.extend(f"{idx}. {question}" for idx, question in enumerate(questions, 1))
+    warnings = readiness.get("warnings", [])
+    if warnings:
+        parts.append("\n⚠️ Предупреждения юриста:")
+        parts.extend(f"• {warning}" for warning in warnings)
+    parts.append(
+        "\nОтветьте на вопросы одним или несколькими сообщениями. "
+        "Чтобы продолжить без уточнений, напишите «формируй файл»."
+    )
+    return "\n".join(parts)
+
+async def _generate_and_send_docs(
+    message: types.Message,
+    tender_context: str,
+    user_details: str,
+    mode: str,
+    out_name: str,
+    warnings: list | None = None,
+):
+    status_text = {
+        "demand": "⚖️ Готовлю требование по тендерной документации...",
+        "anc": "📉 Готовлю обоснование аномально низкой цены...",
+        "winner": "🏆 Собираю полный пакет документов победителя...",
+        "full": "📝 Собираю полный пакет документов и карту подачи...",
+    }[mode]
+    wait_msg = await message.reply(status_text)
+    try:
+        pdf_bytes, missing_notes = await generate_docs_pdf(tender_context, user_details, mode=mode)
+        if missing_notes.strip():
+            PENDING_DOCS[message.from_user.id] = {
+                "context": tender_context,
+                "mode": mode,
+                "out_name": out_name,
+                "user_details": user_details,
+            }
+            await wait_msg.edit_text(_format_document_questions({
+                "questions": [missing_notes[:3500]],
+                "warnings": warnings or [],
+            }))
+            return
+        if not pdf_bytes.startswith(b"%PDF-"):
+            raise RuntimeError("PDF generator returned invalid data")
+
+        await wait_msg.delete()
+        await message.answer_document(
+            BufferedInputFile(pdf_bytes, filename=out_name),
+            caption="✅ Готовый PDF-пакет на ФОП Мартова Лана Юріївна. Проверьте цены и данные перед подачей."
+        )
+        if warnings:
+            await message.answer("⚠️ Предупреждения юриста:\n" + "\n".join(f"• {warning}" for warning in warnings))
+    except Exception:
+        logger.exception("PDF generation failed")
+        await wait_msg.edit_text("❌ Не удалось подготовить PDF. Попробуйте ещё раз позже.")
+
+async def _continue_pending_docs(message: types.Message, pending: dict):
+    user_id = message.from_user.id
+    user_details = (
+        f"{pending['user_details']}\n\nВідповідь користувача:\n{message.text}".strip()
+    )
+    low = message.text.lower()
+    bypass_questions = any(
+        phrase in low for phrase in ("без вопросов", "без запитань", "формируй файл")
+    )
+    warnings = []
+    try:
+        if not bypass_questions:
+            readiness = await check_document_readiness(
+                pending["context"], user_details, mode=pending["mode"]
+            )
+            if not readiness["ready"]:
+                pending["user_details"] = user_details
+                PENDING_DOCS[user_id] = pending
+                await message.answer(_format_document_questions(readiness))
+                return
+            warnings = readiness.get("warnings", [])
+
+        PENDING_DOCS.pop(user_id, None)
+        await _generate_and_send_docs(
+            message,
+            pending["context"],
+            user_details,
+            pending["mode"],
+            pending["out_name"],
+            warnings=warnings,
+        )
+    except Exception:
+        logger.exception("Document readiness check failed")
+        await message.answer("❌ Не удалось проверить ответы. Попробуйте ещё раз позже.")
+
+@dp.message(F.text.regexp(r"(?is)^(/docs|/demand|/anc|/winner|формируй\s+файл|документы\s+победител\w*|документи\s+переможц\w*|(сделай|зроби|сгенерируй|згенеруй|сформируй|сформуй|подготовь|підготуй|нужны|потрібні|напиши|склади|обоснуй|обґрунтуй)\s+(справк|довідк|пакет|вимог|требован|анц|аномальн|документи переможц|документы победител))"))
 async def handle_generate_docs(message: types.Message):
     if not await ensure_active(message):
         return
@@ -239,37 +336,49 @@ async def handle_generate_docs(message: types.Message):
         return
 
     low = message.text.lower()
+    pending = PENDING_DOCS.get(message.from_user.id)
     if any(w in low for w in ("вимог", "требован", "/demand")):
         mode = "demand"
-        out_name = "Vymoga_Prozorro_st24.pdf"
-        status_txt = "⚖️ Готовлю официальное требование об устранении нарушений в ТД (ст. 24)..."
     elif any(w in low for w in ("анц", "аномальн", "/anc")):
         mode = "anc"
-        out_name = "Obgruntuvannya_ANC.pdf"
-        status_txt = "📉 Готовлю юридическое обоснование аномально низкой цены (АНЦ)..."
     elif any(w in low for w in ("переможц", "победител", "/winner")):
         mode = "winner"
-        out_name = "Paket_Peremozhtsia_4dni.pdf"
-        status_txt = "🏆 Формирую пакет документов победителя (срок 4 рабочих дня)..."
     else:
-        mode = "full"
-        out_name = "Paket_Dokumentiv_Martova_1178.pdf"
-        status_txt = "📝 Изучаю все приложения ТД, подставляю реквизиты ФОП Мартова Л.Ю. и собираю PDF..."
+        mode = pending["mode"] if pending and "формируй" in low else "full"
 
-    wait_msg = await message.reply(status_txt)
+    out_name = {
+        "demand": "Vymoga_Prozorro_st24.pdf",
+        "anc": "Obgruntuvannya_ANC.pdf",
+        "winner": "Paket_Peremozhtsia_4dni.pdf",
+        "full": "Paket_Dokumentiv_Martova_1178.pdf",
+    }[mode]
+    saved = LAST_CONTEXT[message.from_user.id]
+    user_details = pending.get("user_details", "") if pending and pending["mode"] == mode else ""
+    user_details = f"{user_details}\n\nЗапит користувача: {message.text}".strip()
+    bypass_questions = any(
+        phrase in low for phrase in ("без вопросов", "без запитань", "формируй файл")
+    )
+
     try:
-        pdf_bytes, missing_notes = await generate_docs_pdf(saved, message.text, mode=mode)
-        file_obj = BufferedInputFile(pdf_bytes, filename=out_name)
-        await wait_msg.delete()
-        await message.answer_document(
-            file_obj,
-            caption="✅ Готовый PDF-пакет на ФОП Мартова Лана Юріївна! Открывается на любом ПК и телефоне."
+        if not bypass_questions and mode in ("full", "winner"):
+            readiness = await check_document_readiness(saved, user_details, mode=mode)
+            if not readiness["ready"]:
+                PENDING_DOCS[message.from_user.id] = {
+                    "context": saved,
+                    "mode": mode,
+                    "out_name": out_name,
+                    "user_details": user_details,
+                }
+                await message.answer(_format_document_questions(readiness))
+                return
+        PENDING_DOCS.pop(message.from_user.id, None)
+        await _generate_and_send_docs(
+            message, saved, user_details, mode, out_name,
+            warnings=readiness.get("warnings", []) if not bypass_questions else [],
         )
-        if missing_notes:
-            await message.answer(f"❓ Уточнения юриста для 100% заполнения:\n\n{missing_notes[:3500]}")
     except Exception:
-        logger.exception("PDF generation failed")
-        await wait_msg.edit_text("❌ Не удалось подготовить PDF. Попробуйте ещё раз позже.")
+        logger.exception("Document readiness check failed")
+        await message.answer("❌ Не удалось проверить данные для документов. Попробуйте ещё раз позже.")
 
 @dp.message(F.text.regexp(r"(?is).*(https?://|UA-\d{4}-\d{2}-\d{2}|[a-f0-9]{32})"))
 async def analyze_tender_link(message: types.Message):
@@ -287,6 +396,7 @@ async def analyze_tender_link(message: types.Message):
         await wait_msg.edit_text(f"❌ {ctx}")
         return
     LAST_CONTEXT[message.from_user.id] = ctx
+    PENDING_DOCS.pop(message.from_user.id, None)
 
     m_num = re.search(r"^Номер тендера:\s*(.+)$", ctx, re.M)
     m_title = re.search(r"^Назва:\s*(.+)$", ctx, re.M)
@@ -306,6 +416,10 @@ async def analyze_tender_link(message: types.Message):
 @dp.message(F.text)
 async def handle_followup_chat(message: types.Message):
     if not await ensure_active(message):
+        return
+    pending = PENDING_DOCS.get(message.from_user.id)
+    if pending:
+        await _continue_pending_docs(message, pending)
         return
     saved = LAST_CONTEXT.get(message.from_user.id, "")
     has_numbers = bool(re.search(r"\d", message.text))

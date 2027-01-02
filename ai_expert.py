@@ -2,6 +2,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import datetime
 import io
+import json
 import os
 import re
 import zipfile
@@ -12,7 +13,8 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, Table, TableStyle
+from reportlab.lib import colors
 
 COMPANY_PROFILE = (
     "Назва учасника: ФОП Мартова Лана Юріївна\n"
@@ -422,12 +424,57 @@ def _build_pdf_from_text(raw_text: str) -> bytes:
     for idx, block in enumerate(blocks):
         if idx > 0:
             story.append(PageBreak())
-        for line in block.strip().splitlines():
+        block = re.sub(r"===[^=\r\n]*===", "", block)
+        lines = block.strip().splitlines()
+        idx_line = 0
+        while idx_line < len(lines):
+            line = lines[idx_line]
+            if line.strip().startswith("|") and line.strip().endswith("|"):
+                table_lines = []
+                while (
+                    idx_line < len(lines)
+                    and lines[idx_line].strip().startswith("|")
+                    and lines[idx_line].strip().endswith("|")
+                ):
+                    cells = [cell.strip() for cell in lines[idx_line].strip().strip("|").split("|")]
+                    if not all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+                        table_lines.append(cells)
+                    idx_line += 1
+                if table_lines:
+                    col_count = max(map(len, table_lines))
+                    table_data = []
+                    for row in table_lines:
+                        row += [""] * (col_count - len(row))
+                        table_data.append([
+                            Paragraph(
+                                cell.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"),
+                                body_style,
+                            )
+                            for cell in row
+                        ])
+                    table = Table(
+                        table_data,
+                        colWidths=[doc.width / col_count] * col_count,
+                        repeatRows=1,
+                        hAlign="LEFT",
+                    )
+                    table.setStyle(TableStyle([
+                        ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                        ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                        ("TOPPADDING", (0, 0), (-1, -1), 4),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                    ]))
+                    story.append(table)
+                continue
             clean_line = line.replace("**", "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").strip()
             if not clean_line:
                 story.append(Spacer(1, 6))
             else:
                 story.append(Paragraph(clean_line, body_style))
+            idx_line += 1
     doc.build(story)
     return buf.getvalue()
 
@@ -440,6 +487,61 @@ def _parse_and_build_pdf(raw_text: str) -> tuple[bytes, str]:
         docs_body = raw_text[m_q.end():].strip()
     pdf_bytes = _build_pdf_from_text(docs_body)
     return pdf_bytes, missing_notes
+
+async def check_document_readiness(
+    tender_context: str,
+    user_details: str,
+    mode: str = "full",
+) -> dict:
+    system_text = (
+        "Ти — уважний тендерний юрист. Визнач, чи вистачає даних для підготовки повного пакета "
+        "документів за тендером. Не вигадуй відповіді та не запитуй те, що вже є в контексті."
+    )
+    user_prompt = (
+        f"РЕЖИМ: {mode}\n\nКОНТЕКСТ ТЕНДЕРА:\n{tender_context}\n\n"
+        f"ВІДОМОСТІ ТА ВІДПОВІДІ КОРИСТУВАЧА:\n{user_details or '(не надано)'}\n\n"
+        "Перевір конкретно: фактичну ціну пропозиції за кожною позицією та чи можна звірити її "
+        "з очікуваною вартістю замовника (з/без ПДВ); марку/модель, виробника й країну походження "
+        "товару; номери та потрібні реквізити аналогічних договорів лише якщо їх вимагає тендер; "
+        "медичні книжки/санітарні документи лише якщо цього вимагає ТД. Врахуй також інші "
+        "критично необхідні для цього тендера дані. Не питай ціни, які вже є в контексті чи "
+        "відповідях. Не вигадуй ціни й не роби висновок про відповідність цін без даних. "
+        "Якщо бракує критичних даних, постав точні, структуровані запитання та за можливості "
+        "поясни юридичний ризик. Не вимагай необов'язкові відомості. Якщо даних достатньо, "
+        "questions має бути порожнім списком, а ready — true.\n"
+        "Поверни лише валідний JSON такого вигляду: "
+        '{"ready": false, "questions": ["..."], "warnings": ["..."]}. '
+        "Поле ready має бути true лише коли блокуючих питань немає."
+    )
+    response_text, model_info = await asyncio.to_thread(
+        call_claude_openrouter, system_text, user_prompt, 2500
+    )
+    if not response_text.strip():
+        raise RuntimeError(f"Не вдалося перевірити готовність документів: {model_info}")
+
+    json_match = re.search(r"\{.*\}", response_text, re.S)
+    if not json_match:
+        raise RuntimeError("Модель повернула некоректну перевірку готовності документів.")
+    try:
+        readiness = json.loads(json_match.group())
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Модель повернула некоректну перевірку готовності документів.") from exc
+    if (
+        not isinstance(readiness, dict)
+        or not isinstance(readiness.get("ready"), bool)
+        or not isinstance(readiness.get("questions"), list)
+        or not isinstance(readiness.get("warnings", []), list)
+    ):
+        raise RuntimeError("Модель повернула некоректну структуру готовності документів.")
+    readiness["questions"] = [str(item).strip() for item in readiness["questions"] if str(item).strip()]
+    readiness["warnings"] = [str(item).strip() for item in readiness.get("warnings", []) if str(item).strip()]
+    readiness["ready"] = readiness["ready"] and not readiness["questions"]
+    if not readiness["ready"] and not readiness["questions"]:
+        readiness["questions"] = [
+            "Уточніть відсутні критичні дані: ціни за позиціями, відповідність очікуваній вартості "
+            "з урахуванням ПДВ та характеристики товару, які вимагає тендер."
+        ]
+    return readiness
 
 async def generate_docs_pdf(tender_context: str, user_msg: str, mode: str = "full") -> tuple[bytes, str]:
     today_str = datetime.date.today().strftime("%d.%m.%Y")
@@ -467,9 +569,12 @@ async def generate_docs_pdf(tender_context: str, user_msg: str, mode: str = "ful
     doc_prompt += (
         f"Поточна дата: {today_str}.\n"
         "Готуй документи лише за наданими даними. Не вигадуй відсутні реквізити, ціни, дати чи вимоги. "
-        "Якщо даних бракує, переліч їх між маркерами ===ПИТАННЯ_ДЛЯ_ЧАТУ=== "
-        "і ===КІНЕЦЬ_ПИТАНЬ===. Після цього розмісти текст документів; починай кожен новий документ "
-        "з окремого рядка ===НОВИЙ_ДОКУМЕНТ===.\n"
+        "Не вигадуй відсутні дані. Якщо після перевірки готовності бракує критичної інформації, "
+        "не створюй PDF-текст і поверни запитання між маркерами ===ПИТАННЯ_ДЛЯ_ЧАТУ=== "
+        "і ===КІНЕЦЬ_ПИТАНЬ===. Якщо інформації достатньо, створи повний пакет без пропусків: "
+        "усі документи, потрібні тендером, заповнені таблиці та наприкінці покрокову карту подачі. "
+        "Починай кожен новий документ з окремого рядка ===НОВИЙ_ДОКУМЕНТ===. "
+        "У таблицях використовуй Markdown-таблиці з повними рядками даних.\n"
     )
     user_prompt = (
         "КОНТЕКСТ ТЕНДЕРА:\n"
@@ -479,7 +584,7 @@ async def generate_docs_pdf(tender_context: str, user_msg: str, mode: str = "ful
     )
 
     generated_text, model_info = await asyncio.to_thread(
-        call_claude_openrouter, doc_prompt, user_prompt, 8000
+        call_claude_openrouter, doc_prompt, user_prompt, 16000
     )
     if not generated_text.strip():
         raise RuntimeError(f"Не вдалося отримати текст документів: {model_info}")
